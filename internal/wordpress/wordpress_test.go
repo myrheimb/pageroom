@@ -113,10 +113,11 @@ func TestImport(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "content/posts/our-new-sourdough/loaf.jpg")); err != nil {
 		t.Error("image not downloaded into the post's folder")
 	}
-	if len(rep.Warnings) != 4 {
+	if len(rep.Warnings) != 5 {
 		t.Errorf("warnings %+v", rep.Warnings)
 	}
 	for _, want := range []Warning{
+		{Key: "homePageFetch", Detail: "hannahsbakery.example"},
 		{Key: "contactFormFields", Page: "Our new sourdough", Detail: "your-phone"},
 		{Key: "embed", Page: "Baking day", Detail: "forms.example.com"},
 		{Key: "cover", Page: "Baking day"},

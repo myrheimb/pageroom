@@ -36,28 +36,79 @@ type Fetcher interface {
 
 // HTTPFetcher downloads over HTTP(S) with a size cap. It refuses private
 // network addresses, so a crafted export can't make Pageroom probe the local
-// network.
-type HTTPFetcher struct{ Client *http.Client }
+// network. The check applies to the address being downloaded. A proxy from
+// the environment may be on this computer.
+type HTTPFetcher struct {
+	direct  *http.Client
+	proxied *http.Client
+	proxy   func(*http.Request) (*url.URL, error)
+	lookup  func(ctx context.Context, host string) ([]net.IPAddr, error)
+}
 
 var errPrivate = errors.New("refusing to download from a private network address")
 
+func isPrivateIP(ip net.IP) bool {
+	return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
 func NewHTTPFetcher() *HTTPFetcher {
-	dialer := &net.Dialer{
+	return newHTTPFetcher(http.ProxyFromEnvironment, net.DefaultResolver.LookupIPAddr)
+}
+
+func newHTTPFetcher(proxy func(*http.Request) (*url.URL, error), lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) *HTTPFetcher {
+	guarded := &net.Dialer{
 		Timeout: 15 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
 			if err != nil {
 				return err
 			}
-			ip := net.ParseIP(host)
-			if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+			if isPrivateIP(net.ParseIP(host)) {
 				return errPrivate
 			}
 			return nil
 		},
 	}
-	tr := &http.Transport{DialContext: dialer.DialContext, Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 15 * time.Second}
-	return &HTTPFetcher{Client: &http.Client{Transport: tr, Timeout: 2 * time.Minute}}
+	f := &HTTPFetcher{proxy: proxy, lookup: lookup}
+	f.direct = &http.Client{
+		Transport: &http.Transport{DialContext: guarded.DialContext, TLSHandshakeTimeout: 15 * time.Second},
+		Timeout:   2 * time.Minute,
+	}
+	// A proxy does the connecting, so the dial goes to the proxy and the
+	// target is checked before the request and on every redirect.
+	f.proxied = &http.Client{
+		Transport: &http.Transport{Proxy: proxy, DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext, TLSHandshakeTimeout: 15 * time.Second},
+		Timeout:   2 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return f.checkTarget(req.Context(), req.URL.Hostname())
+		},
+	}
+	return f
+}
+
+// checkTarget refuses a host that is, or resolves to, a private address. A
+// name this computer can't resolve is refused too, because a company proxy
+// can reach internal names this computer doesn't know.
+func (f *HTTPFetcher) checkTarget(ctx context.Context, host string) error {
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateIP(ip) {
+			return fmt.Errorf("%w: %s", errPrivate, host)
+		}
+		return nil
+	}
+	addrs, err := f.lookup(ctx, host)
+	if err != nil {
+		return fmt.Errorf("%w: %s does not resolve", errPrivate, host)
+	}
+	for _, addr := range addrs {
+		if isPrivateIP(addr.IP) {
+			return fmt.Errorf("%w: %s", errPrivate, host)
+		}
+	}
+	return nil
 }
 
 func (f *HTTPFetcher) Get(ctx context.Context, rawURL string) ([]byte, error) {
@@ -74,7 +125,16 @@ func (f *HTTPFetcher) Get(ctx context.Context, rawURL string) ([]byte, error) {
 	if req.URL.Host == googleFontsHost {
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
 	}
-	resp, err := f.Client.Do(req)
+	client := f.direct
+	if proxyURL, err := f.proxy(req); err != nil {
+		return nil, err
+	} else if proxyURL != nil {
+		if err := f.checkTarget(ctx, req.URL.Hostname()); err != nil {
+			return nil, err
+		}
+		client = f.proxied
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +170,37 @@ type Warning struct {
 	Key    string `json:"key"`
 	Page   string `json:"page,omitempty"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// refused warns once per host when a download was refused because the host is
+// on this computer or the local network.
+func (r *Report) refused(rawURL string, err error) {
+	if !errors.Is(err, errPrivate) {
+		return
+	}
+	u, parseErr := url.Parse(rawURL)
+	if parseErr != nil {
+		return
+	}
+	host := u.Hostname()
+	for _, w := range r.Warnings {
+		if w.Key == "privateAddress" && w.Detail == host {
+			return
+		}
+	}
+	r.Warnings = append(r.Warnings, Warning{Key: "privateAddress", Detail: host})
+}
+
+// failedHomePage reports why the old home page couldn't be read, which loses
+// the logo, fonts, header photo and which page is the home page.
+func (r *Report) failedHomePage(rawURL string, err error) {
+	if errors.Is(err, errPrivate) {
+		r.refused(rawURL, err)
+		return
+	}
+	if u, parseErr := url.Parse(rawURL); parseErr == nil {
+		r.Warnings = append(r.Warnings, Warning{Key: "homePageFetch", Detail: u.Hostname()})
+	}
 }
 
 type Report struct {
@@ -167,8 +258,11 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 
 	var homePage []byte
 	if opt.DownloadImages && base != nil {
-		if page, err := opt.Fetch.Get(ctx, e.Link); err == nil {
+		page, err := opt.Fetch.Get(ctx, e.Link)
+		if err == nil {
 			homePage = page
+		} else {
+			rep.failedHomePage(e.Link, err)
 		}
 	}
 	homeID := 0
@@ -330,6 +424,7 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		}
 		if err != nil {
 			rep.FailedImages = append(rep.FailedImages, u)
+			rep.refused(u, err)
 		}
 	}
 	if opt.Progress != nil {
@@ -360,6 +455,7 @@ func importHeaderPhoto(ctx context.Context, photoURL, dir string, opt Options, c
 	name, err := download(ctx, photoURL, dir, opt, cache)
 	if err != nil {
 		rep.FailedImages = append(rep.FailedImages, photoURL)
+		rep.refused(photoURL, err)
 		return ""
 	}
 	rep.Images++
@@ -468,6 +564,7 @@ func importLogo(ctx context.Context, page []byte, base *url.URL, opt Options, ca
 	name, err := download(ctx, logoURL, filepath.Join(s.Root, "static"), opt, cache)
 	if err != nil {
 		rep.FailedImages = append(rep.FailedImages, logoURL)
+		rep.refused(logoURL, err)
 		return nil
 	}
 	rep.Images++
@@ -498,6 +595,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 			name, err := downloadFile(ctx, u, dirAbs, opt, cache)
 			if err != nil {
 				rep.FailedFiles = append(rep.FailedFiles, u)
+				rep.refused(u, err)
 				continue
 			}
 			local[u] = name
@@ -511,6 +609,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 		name, err := download(ctx, u, dirAbs, opt, cache)
 		if err != nil {
 			rep.FailedImages = append(rep.FailedImages, u)
+			rep.refused(u, err)
 			continue
 		}
 		local[u] = name

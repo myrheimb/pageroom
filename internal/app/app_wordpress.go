@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -120,22 +119,12 @@ func (a *App) runImport(s *site.Site, e *wordpress.Export, download, pickTheme b
 			}
 		}
 		if st.FormAddress == "" {
-			rep.Warnings = append(rep.Warnings, contactFormWarning(rep.ContactForms, st.ContactEmail))
+			for _, title := range rep.ContactForms {
+				rep.Warnings = append(rep.Warnings, wordpress.Warning{Key: "contactForm", Page: title, Detail: st.ContactEmail})
+			}
 		}
 	}
 	return rep, nil
-}
-
-func contactFormWarning(titles []string, email string) string {
-	verb := "has"
-	if len(titles) > 1 {
-		verb = "have"
-	}
-	w := fmt.Sprintf("“%s” now %s a contact form. Add a form address in Settings → Site so visitors can send messages from it.", strings.Join(titles, "”, “"), verb)
-	if email == "" {
-		return w + " Until then, it only shows in the preview."
-	}
-	return w + " Until then, it shows " + email + " instead."
 }
 
 // ImportWordPress imports an export into the open site. The imported pages

@@ -103,17 +103,26 @@ type Options struct {
 	Progress func(done, total int, label string)
 }
 
+// Warning is something the import couldn't carry over as it was. Key names
+// the translated message, Page is the title of the page it is about and
+// Detail is the one value the message mentions, such as a host.
+type Warning struct {
+	Key    string `json:"key"`
+	Page   string `json:"page,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
 type Report struct {
-	Posts        int      `json:"posts"`
-	Pages        int      `json:"pages"`
-	Drafts       int      `json:"drafts"`
-	Images       int      `json:"images"`
-	Files        int      `json:"files"`
-	MenuItems    int      `json:"menuItems"`
-	Comments     int      `json:"comments"`
-	FailedImages []string `json:"failedImages,omitempty"`
-	FailedFiles  []string `json:"failedFiles,omitempty"`
-	Warnings     []string `json:"warnings,omitempty"`
+	Posts        int       `json:"posts"`
+	Pages        int       `json:"pages"`
+	Drafts       int       `json:"drafts"`
+	Images       int       `json:"images"`
+	Files        int       `json:"files"`
+	MenuItems    int       `json:"menuItems"`
+	Comments     int       `json:"comments"`
+	FailedImages []string  `json:"failedImages,omitempty"`
+	FailedFiles  []string  `json:"failedFiles,omitempty"`
+	Warnings     []Warning `json:"warnings,omitempty"`
 	// headerPhotoSaved is set once the old header photo is next to the home
 	// page, which is when Studio is picked.
 	headerPhotoSaved bool
@@ -275,7 +284,7 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		}
 	}
 	if err := importMenus(e, plans, opt.Site, base, rep); err != nil {
-		rep.Warnings = append(rep.Warnings, "Menus couldn't be imported: "+err.Error())
+		rep.Warnings = append(rep.Warnings, Warning{Key: "menus", Detail: err.Error()})
 	}
 	if opt.NewSite && plans[homeID] == nil {
 		if err := writeTagline(ctx, opt, e.Description, photoURL, cache, rep); err != nil {
@@ -521,7 +530,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 		}
 	}
 	for _, host := range otherIframes(prepared) {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("“%s” shows something embedded from %s, which doesn't come over to the new site. Please check that page.", it.Title, host))
+		rep.Warnings = append(rep.Warnings, Warning{Key: "embed", Page: it.Title, Detail: host})
 	}
 	for _, m := range cf7SC.FindAllStringSubmatch(prepared, -1) {
 		if !slices.Contains(rep.ContactForms, it.Title) {
@@ -535,11 +544,17 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 			rep.ContactEmail = cf7Recipient(form)
 		}
 		if extra := cf7ExtraFields(form); len(extra) > 0 {
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("The contact form on “%s” asks only for a name, email and message. The WordPress form also asked for: %s.", it.Title, strings.Join(extra, ", ")))
+			rep.Warnings = append(rep.Warnings, Warning{Key: "contactFormFields", Page: it.Title, Detail: strings.Join(extra, ", ")})
 		}
 	}
 	for _, sc := range unknown {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("“%s” uses the WordPress plugin shortcode [%s], which doesn't work on the new site. Please check that page.", it.Title, sc))
+		rep.Warnings = append(rep.Warnings, Warning{Key: "pluginShortcode", Page: it.Title, Detail: sc})
+	}
+	for _, key := range simplifiedBlocks(it.Content) {
+		rep.Warnings = append(rep.Warnings, Warning{Key: key, Page: it.Title})
+	}
+	if it.builtWithElementor() {
+		rep.Warnings = append(rep.Warnings, Warning{Key: "elementor", Page: it.Title})
 	}
 
 	doc, _ := frontmatter.Parse(nil)

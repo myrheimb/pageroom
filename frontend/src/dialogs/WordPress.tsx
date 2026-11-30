@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileUp, Image, MessageSquareOff } from "lucide-react";
-import { api, on, type AppError, type SiteState, type WPReport, type WPSummary } from "../api";
+import { api, on, type AppError, type SiteState, type WPReport, type WPSummary, type WPWarning } from "../api";
 import { Banner, Dialog } from "../ui";
 import { t } from "../i18n";
 
@@ -85,6 +85,7 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
           <span><Image size={13} /> {t.wordpress.downloadImages} <span className="dim">{t.wordpress.mustBeOnline}</span></span>
         </label>
         <ul className="muted small" style={{ paddingLeft: 18, lineHeight: 1.7, margin: 0 }}>
+          {s.elementorPages > 0 && <li>{t.wordpress.elementorPages(s.elementorPages)}</li>}
           {s.drafts > 0 && <li>{t.wordpress.drafts(s.drafts)}</li>}
           <li>{t.wordpress.oldAddresses}</li>
           <li>{t.wordpress.nothingLive}</li>
@@ -117,6 +118,11 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
   );
 }
 
+function warningText(w: WPWarning) {
+  const message = (t.wordpress.warnings as Record<string, ((page: string, detail: string) => string) | undefined>)[w.key];
+  return message ? message(w.page ?? "", w.detail ?? "") : t.wordpress.unknownWarning(w.key);
+}
+
 export function ImportReport({ report: r, onClose }: { report: WPReport; onClose: () => void }) {
   return (
     <Dialog open onClose={onClose} title={t.wordpress.reportTitle} actions={<button className="btn primary" onClick={onClose}>{t.wordpress.startExploring}</button>}>
@@ -129,7 +135,7 @@ export function ImportReport({ report: r, onClose }: { report: WPReport; onClose
       {(r.warnings?.length ?? 0) > 0 && (
         <Banner kind="warn" title={t.wordpress.attention}>
           <ul className="small" style={{ paddingLeft: 16, margin: "4px 0 0" }}>
-            {r.warnings!.slice(0, 8).map((w, i) => <li key={i}>{w}</li>)}
+            {r.warnings!.slice(0, 8).map((w, i) => <li key={i}>{warningText(w)}</li>)}
             {r.warnings!.length > 8 && <li>{t.wordpress.andMore(r.warnings!.length - 8)}</li>}
           </ul>
         </Banner>

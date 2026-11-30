@@ -55,7 +55,7 @@ var (
 	imgSrc       = regexp.MustCompile(`(?i)<img\b[^>]*?\bsrc=["']([^"']+)["']`)
 	mediaSrc     = regexp.MustCompile(`(?i)<(?:audio|video|source)\b[^>]*?\bsrc=["']([^"']+)["']`)
 	linkHref     = regexp.MustCompile(`(?i)<a\b[^>]*?\bhref=["']([^"']+)["']`)
-	otherSC      = regexp.MustCompile(`\[([a-z][\w-]*)(?:\s[^\]]*)?\]`)
+	otherSC      = regexp.MustCompile(`\[([a-z][\w\\-]*)(?:\s[^\]]*)?\]`)
 	cf7SC        = regexp.MustCompile(`\\?\[contact-form-7(\s[^\]]*)?\]`)
 	cf7ID        = regexp.MustCompile(`\bid=["']?(\w+)`)
 	cf7Field     = regexp.MustCompile(`\[(\w+)\*?\s+([\w-]+)`)
@@ -243,6 +243,32 @@ func prepare(content string, attachments map[int]string, blocks map[int]string) 
 	return markLayout(s)
 }
 
+var (
+	galleryBlock  = regexp.MustCompile(`wp-block-gallery|\[gallery[\s\]]`)
+	pullquoteHTML = regexp.MustCompile(`wp-block-pullquote`)
+	coverOverlay  = regexp.MustCompile(`class="[^"]*\b(?:wp-block-cover__background|has-background-dim)\b[^"]*"`)
+)
+
+// simplifiedBlocks names the blocks in content that come over as something
+// plainer: a gallery as stacked images, a cover without its dimmed overlay
+// and a pullquote as a plain quote.
+func simplifiedBlocks(content string) []string {
+	var keys []string
+	if galleryBlock.MatchString(content) {
+		keys = append(keys, "gallery")
+	}
+	for _, class := range coverOverlay.FindAllString(content, -1) {
+		if !strings.Contains(class, "has-background-dim-0") {
+			keys = append(keys, "cover")
+			break
+		}
+	}
+	if pullquoteHTML.MatchString(content) {
+		keys = append(keys, "pullquote")
+	}
+	return keys
+}
+
 // fileURLs lists the images and files the content shows or links to.
 func fileURLs(content string) []string {
 	seen := map[string]bool{}
@@ -414,7 +440,7 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 	var warnings []string
 	seen := map[string]bool{}
 	for _, m := range otherSC.FindAllStringSubmatch(md, -1) {
-		name := m[1]
+		name := strings.ReplaceAll(m[1], `\`, "")
 		if !seen[name] && !isMarkdownLinkText(md, m[0]) {
 			seen[name] = true
 			warnings = append(warnings, name)

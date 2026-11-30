@@ -113,9 +113,18 @@ func TestImport(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "content/posts/our-new-sourdough/loaf.jpg")); err != nil {
 		t.Error("image not downloaded into the post's folder")
 	}
-	if len(rep.Warnings) != 3 || !strings.Contains(rep.Warnings[0], "your-phone") || !strings.Contains(rep.Warnings[1], "forms.example.com") ||
-		!strings.Contains(rep.Warnings[2], "“About”") {
-		t.Errorf("warnings %v", rep.Warnings)
+	if len(rep.Warnings) != 4 {
+		t.Errorf("warnings %+v", rep.Warnings)
+	}
+	for _, want := range []Warning{
+		{Key: "contactFormFields", Page: "Our new sourdough", Detail: "your-phone"},
+		{Key: "embed", Page: "Baking day", Detail: "forms.example.com"},
+		{Key: "cover", Page: "Baking day"},
+		{Key: "contactFormFields", Page: "About", Detail: "your-phone"},
+	} {
+		if !slices.Contains(rep.Warnings, want) {
+			t.Errorf("missing %+v in %+v", want, rep.Warnings)
+		}
 	}
 	if !slices.Equal(rep.ContactForms, []string{"Our new sourdough", "About"}) || rep.ContactEmail != "hannah@hannahsbakery.example" {
 		t.Errorf("contact forms %v, email %q", rep.ContactForms, rep.ContactEmail)
@@ -837,5 +846,104 @@ func TestReplaceOutsideCodeKeepsIndentedCode(t *testing.T) {
 	want := "Text\n\n    https://example.com/a\n\n- item\n\nX\n\nX\n"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func loadFile(t *testing.T, name string) *Export {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	e, err := Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func importWarnings(t *testing.T, name string) []Warning {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Import(context.Background(), loadFile(t, name), Options{Site: s, NewSite: true, Fetch: &fakeFetcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep.Warnings
+}
+
+func TestImportWarnsAboutSimplifiedContent(t *testing.T) {
+	warnings := importWarnings(t, "export-block-theme.xml")
+	for _, want := range []Warning{
+		{Key: "gallery", Page: "Cinnamon bun season is here"},
+		{Key: "pullquote", Page: "Meet our new pastry chef"},
+		{Key: "cover", Page: "Home"},
+		{Key: "cover", Page: "Coffee and cake Fridays"},
+	} {
+		if !slices.Contains(warnings, want) {
+			t.Errorf("missing %+v in %+v", want, warnings)
+		}
+	}
+	if len(warnings) != 4 {
+		t.Errorf("warnings %+v", warnings)
+	}
+	for _, w := range warnings {
+		if w.Key == "elementor" {
+			t.Errorf("block theme export has no Elementor pages: %+v", w)
+		}
+	}
+}
+
+func TestImportWarnsAboutElementorPages(t *testing.T) {
+	warnings := importWarnings(t, "export-elementor.xml")
+	var pages []string
+	for _, w := range warnings {
+		if w.Key == "elementor" {
+			pages = append(pages, w.Page)
+		}
+	}
+	slices.Sort(pages)
+	if !slices.Equal(pages, []string{"About", "Home", "Our bread"}) {
+		t.Errorf("elementor warnings %v in %+v", pages, warnings)
+	}
+}
+
+func TestSummarizeCountsElementorPages(t *testing.T) {
+	if got := loadFile(t, "export-elementor.xml").Summarize().ElementorPages; got != 3 {
+		t.Errorf("elementor pages %d, want 3", got)
+	}
+	if got := loadFile(t, "export-block-theme.xml").Summarize().ElementorPages; got != 0 {
+		t.Errorf("elementor pages %d, want 0", got)
+	}
+}
+
+func TestImportWarnsAboutPluginShortcodes(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Shop", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Export{Title: "Shop", Items: []Item{{ID: 1, Title: "Order", Type: "page", Status: "publish", Slug: "order", Content: "<p>[bakery-orders limit=3]</p><p>[bakery_orders]</p>"}}}
+	rep, err := Import(context.Background(), e, Options{Site: s, Fetch: &fakeFetcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Warning{
+		{Key: "pluginShortcode", Page: "Order", Detail: "bakery-orders"},
+		{Key: "pluginShortcode", Page: "Order", Detail: "bakery_orders"},
+	}
+	if !slices.Equal(rep.Warnings, want) {
+		t.Errorf("warnings %+v, want %+v", rep.Warnings, want)
 	}
 }

@@ -11,7 +11,7 @@ export interface Report {
     "comments": number;
     "failedImages"?: string[] | null;
     "failedFiles"?: string[] | null;
-    "warnings"?: string[] | null;
+    "warnings"?: Warning[] | null;
 }
 
 export interface SkippedKind {
@@ -30,8 +30,24 @@ export interface Summary {
     "menuItems": number;
 
     /**
+     * ElementorPages counts the posts and pages built with Elementor.
+     */
+    "elementorPages": number;
+
+    /**
      * Skipped is content of other kinds, like shop products, that
      * Pageroom doesn't bring over.
      */
     "skipped": SkippedKind[] | null;
+}
+
+/**
+ * Warning is something the import couldn't carry over as it was. Key names
+ * the translated message, Page is the title of the page it is about and
+ * Detail is the one value the message mentions, such as a host.
+ */
+export interface Warning {
+    "key": string;
+    "page"?: string;
+    "detail"?: string;
 }

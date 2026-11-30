@@ -42,6 +42,12 @@ type Item struct {
 	Comments  int
 }
 
+// builtWithElementor says the page's layout lives in Elementor's data, which
+// doesn't come over.
+func (it *Item) builtWithElementor() bool {
+	return it.Meta["_elementor_edit_mode"] == "builder"
+}
+
 type Term struct {
 	Domain   string // category, post_tag, nav_menu
 	Nicename string
@@ -194,6 +200,8 @@ type Summary struct {
 	Images    int    `json:"images"`
 	Comments  int    `json:"comments"`
 	MenuItems int    `json:"menuItems"`
+	// ElementorPages counts the posts and pages built with Elementor.
+	ElementorPages int `json:"elementorPages"`
 	// Skipped is content of other kinds, like shop products, that
 	// Pageroom doesn't bring over.
 	Skipped []SkippedKind `json:"skipped"`
@@ -230,6 +238,9 @@ func (e *Export) Summarize() Summary {
 				s.Drafts++
 			}
 			s.Comments += it.Comments
+			if it.builtWithElementor() {
+				s.ElementorPages++
+			}
 		case "attachment":
 			s.Images++
 		case "nav_menu_item":

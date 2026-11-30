@@ -4,10 +4,14 @@
 package wordpress
 
 import (
+	"cmp"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"html"
 	"io"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -256,6 +260,9 @@ func (e *Export) Summarize() Summary {
 			}
 		}
 	}
+	if s.MenuItems == 0 {
+		s.MenuItems = len(e.navigation())
+	}
 	for kind, count := range skipped {
 		s.Skipped = append(s.Skipped, SkippedKind{Type: kind, Count: count})
 	}
@@ -266,4 +273,109 @@ func (e *Export) Summarize() Summary {
 		return s.Skipped[left].Type < s.Skipped[right].Type
 	})
 	return s
+}
+
+// navEntry is one menu entry, from a classic menu item or a block theme's
+// navigation links. Kind is post_type, taxonomy or custom, as classic menus
+// name them.
+type navEntry struct {
+	ID       string
+	Parent   string
+	Name     string
+	Kind     string
+	Object   string
+	ObjectID int
+	URL      string
+}
+
+var navigationBlock = regexp.MustCompile(`(?s)<!--\s*(/?)wp:(navigation-link|navigation-submenu|page-list)\b(\s+\{.*?\})?\s*(/?)-->`)
+
+// navigation reads the menu of a block theme: the newest published
+// wp_navigation post. Classic menus are nav_menu_item posts instead.
+func (e *Export) navigation() []navEntry {
+	var newest *Item
+	for i := range e.Items {
+		it := &e.Items[i]
+		if it.Type != "wp_navigation" || it.Status != "publish" {
+			continue
+		}
+		if newest == nil || it.Date.After(newest.Date) || (it.Date.Equal(newest.Date) && it.ID > newest.ID) {
+			newest = it
+		}
+	}
+	if newest == nil {
+		return nil
+	}
+
+	var entries []navEntry
+	var open []string
+	for _, match := range navigationBlock.FindAllStringSubmatch(newest.Content, -1) {
+		closing, name, attrs, selfClosing := match[1] == "/", match[2], strings.TrimSpace(match[3]), match[4] == "/"
+		if closing {
+			if name == "navigation-submenu" && len(open) > 0 {
+				open = open[:len(open)-1]
+			}
+			continue
+		}
+		parent := ""
+		if len(open) > 0 {
+			parent = open[len(open)-1]
+		}
+
+		if name == "page-list" {
+			entries = append(entries, e.pageListEntries(len(entries), parent)...)
+			continue
+		}
+
+		var block struct {
+			Label string `json:"label"`
+			Type  string `json:"type"`
+			ID    int    `json:"id"`
+			URL   string `json:"url"`
+			Kind  string `json:"kind"`
+		}
+		_ = json.Unmarshal([]byte(attrs), &block)
+		entry := navEntry{ID: "wp-nav-" + strconv.Itoa(len(entries)+1), Parent: parent, Name: strings.TrimSpace(html.UnescapeString(block.Label)), ObjectID: block.ID, URL: block.URL}
+		switch {
+		case block.Kind == "post-type":
+			entry.Kind, entry.Object = "post_type", block.Type
+		case block.Kind == "taxonomy":
+			entry.Kind, entry.Object = "taxonomy", block.Type
+			if block.Type == "tag" {
+				entry.Object = "post_tag"
+			}
+		case block.URL != "":
+			entry.Kind = "custom"
+		}
+		if entry.Kind == "" {
+			// A label with no destination, such as a heading over a dropdown.
+			entry.ID = ""
+		} else {
+			entries = append(entries, entry)
+		}
+		if name == "navigation-submenu" && !selfClosing {
+			open = append(open, entry.ID)
+		}
+	}
+	return entries
+}
+
+// pageListEntries is what a Page List block shows: the published top-level
+// pages in menu order, then by title.
+func (e *Export) pageListEntries(already int, parent string) []navEntry {
+	var pages []*Item
+	for i := range e.Items {
+		if it := &e.Items[i]; it.Type == "page" && it.Status == "publish" && it.Parent == 0 {
+			pages = append(pages, it)
+		}
+	}
+	slices.SortStableFunc(pages, func(left, right *Item) int {
+		return cmp.Or(cmp.Compare(left.MenuOrder, right.MenuOrder), strings.Compare(left.Title, right.Title))
+	})
+
+	entries := make([]navEntry, 0, len(pages))
+	for index, page := range pages {
+		entries = append(entries, navEntry{ID: "wp-nav-" + strconv.Itoa(already+index+1), Parent: parent, Kind: "post_type", Object: "page", ObjectID: page.ID})
+	}
+	return entries
 }

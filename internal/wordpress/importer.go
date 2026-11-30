@@ -876,10 +876,11 @@ func oldPath(link string, base *url.URL) string {
 	return p
 }
 
-// importMenus recreates WordPress navigation menus as Hugo menus.
+// importMenus recreates WordPress navigation menus as Hugo menus. A block
+// theme has no menu items, so its navigation post becomes the main menu.
 func importMenus(e *Export, plans map[int]*planned, s *site.Site, base *url.URL, rep *Report) error {
 	type entry struct {
-		item  *Item
+		navEntry
 		menu  string
 		order int
 	}
@@ -889,62 +890,41 @@ func importMenus(e *Export, plans map[int]*planned, s *site.Site, base *url.URL,
 		if it.Type != "nav_menu_item" {
 			continue
 		}
+		id, _ := strconv.Atoi(it.Meta["_menu_item_object_id"])
+		nav := navEntry{
+			ID: "wp-" + strconv.Itoa(it.ID), Name: strings.TrimSpace(it.Title), Kind: it.Meta["_menu_item_type"],
+			Object: it.Meta["_menu_item_object"], ObjectID: id, URL: it.Meta["_menu_item_url"],
+		}
+		if p := it.Meta["_menu_item_menu_item_parent"]; p != "" && p != "0" {
+			nav.Parent = "wp-" + p
+		}
 		for _, t := range it.Terms {
 			if t.Domain == "nav_menu" {
-				entries = append(entries, entry{item: it, menu: t.Nicename, order: it.MenuOrder})
+				entries = append(entries, entry{navEntry: nav, menu: t.Nicename, order: it.MenuOrder})
 			}
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].order < entries[j].order })
+	if len(entries) == 0 {
+		for _, nav := range e.navigation() {
+			entries = append(entries, entry{navEntry: nav, menu: "main"})
 		}
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].order < entries[j].order })
 	first := entries[0].menu
 	menus := map[string][]site.MenuItem{}
 	var names []string
+	left := map[string]bool{}
 	for _, en := range entries {
-		it := en.item
-		mi := site.MenuItem{ID: "wp-" + strconv.Itoa(it.ID), Name: strings.TrimSpace(it.Title), Source: "config"}
-		if p := it.Meta["_menu_item_menu_item_parent"]; p != "" && p != "0" {
-			mi.Parent = "wp-" + p
-		}
-		switch it.Meta["_menu_item_type"] {
-		case "post_type":
-			id, _ := strconv.Atoi(it.Meta["_menu_item_object_id"])
-			p := plans[id]
-			if p == nil {
-				continue
-			}
-			mi.PageRef = strings.TrimSuffix(p.url, "/")
-			if mi.PageRef == "" {
-				mi.PageRef = "/"
-			}
-			if mi.Name == "" {
-				mi.Name = p.item.Title
-			}
-		case "custom":
-			mi.URL = it.Meta["_menu_item_url"]
-			if base != nil {
-				if u, err := url.Parse(mi.URL); err == nil && strings.TrimPrefix(u.Hostname(), "www.") == strings.TrimPrefix(base.Hostname(), "www.") {
-					mi.URL = firstNonEmpty(u.Path, "/")
-				}
-			}
-		case "taxonomy":
-			id, _ := strconv.Atoi(it.Meta["_menu_item_object_id"])
-			term, ok := e.Terms[id]
-			taxonomy := map[string]string{"category": "categories", "post_tag": "tags"}[term.Domain]
-			if !ok || taxonomy == "" || term.Domain != it.Meta["_menu_item_object"] || term.Nicename == "uncategorized" {
-				continue
-			}
-			mi.PageRef = "/" + taxonomy + "/" + term.Name
-			if mi.Name == "" {
-				mi.Name = term.Name
-			}
-		default:
+		mi, ok := menuItem(e, plans, base, en.navEntry)
+		if !ok {
+			left[en.ID] = true
 			continue
 		}
-		if mi.Name == "" {
-			continue
+		if left[mi.Parent] {
+			mi.Parent = ""
 		}
 		name := en.menu
 		if name == first {
@@ -965,6 +945,45 @@ func importMenus(e *Export, plans map[int]*planned, s *site.Site, base *url.URL,
 		}
 	}
 	return nil
+}
+
+// menuItem points a menu entry at its page or link, or says it can't.
+func menuItem(e *Export, plans map[int]*planned, base *url.URL, en navEntry) (site.MenuItem, bool) {
+	mi := site.MenuItem{ID: en.ID, Name: en.Name, Parent: en.Parent, Source: "config"}
+	switch en.Kind {
+	case "post_type":
+		p := plans[en.ObjectID]
+		if p == nil {
+			return mi, false
+		}
+		mi.PageRef = strings.TrimSuffix(p.url, "/")
+		if mi.PageRef == "" {
+			mi.PageRef = "/"
+		}
+		if mi.Name == "" {
+			mi.Name = p.item.Title
+		}
+	case "custom":
+		mi.URL = en.URL
+		if base != nil {
+			if u, err := url.Parse(mi.URL); err == nil && strings.TrimPrefix(u.Hostname(), "www.") == strings.TrimPrefix(base.Hostname(), "www.") {
+				mi.URL = firstNonEmpty(u.Path, "/")
+			}
+		}
+	case "taxonomy":
+		term, ok := e.Terms[en.ObjectID]
+		taxonomy := map[string]string{"category": "categories", "post_tag": "tags"}[term.Domain]
+		if !ok || taxonomy == "" || term.Domain != en.Object || term.Nicename == "uncategorized" {
+			return mi, false
+		}
+		mi.PageRef = "/" + taxonomy + "/" + term.Name
+		if mi.Name == "" {
+			mi.Name = term.Name
+		}
+	default:
+		return mi, false
+	}
+	return mi, mi.Name != ""
 }
 
 func firstNonEmpty(v ...string) string {

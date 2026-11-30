@@ -948,3 +948,72 @@ func TestImportWarnsAboutPluginShortcodes(t *testing.T) {
 		t.Errorf("warnings %+v, want %+v", rep.Warnings, want)
 	}
 }
+
+func TestImportBlockThemeMenu(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := Import(context.Background(), loadFile(t, "export-block-theme.xml"), Options{Site: s, NewSite: true, Fetch: &fakeFetcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.MenuItems != 5 {
+		t.Errorf("menu items %d, want 5", rep.MenuItems)
+	}
+
+	_ = s.Reload()
+	menus, _ := s.Menus()
+	var main *site.Menu
+	for index := range menus {
+		if menus[index].Name == "main" {
+			main = &menus[index]
+		}
+	}
+	if main == nil {
+		t.Fatalf("menus %+v", menus)
+	}
+	type entry struct{ name, target, parent string }
+	var got []entry
+	for _, item := range main.Items {
+		got = append(got, entry{item.Name, firstNonEmpty(item.PageRef, item.URL), item.Parent})
+	}
+	want := []entry{
+		{"Journal", "/journal", ""},
+		{"About", "/about", ""},
+		{"Our team", "/about/team", "About"},
+		{"Visit us", "/visit", ""},
+		{"Instagram", "https://www.instagram.com/", ""},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("menu %+v, want %+v", got, want)
+	}
+}
+
+func TestPageListBecomesOneEntryPerTopLevelPage(t *testing.T) {
+	e := &Export{Items: []Item{
+		{ID: 1, Type: "wp_navigation", Status: "publish", Content: "<!-- wp:page-list /-->"},
+		{ID: 2, Type: "page", Status: "publish", Title: "Visit"},
+		{ID: 3, Type: "page", Status: "publish", Title: "About", MenuOrder: -1},
+		{ID: 4, Type: "page", Status: "publish", Title: "Team", Parent: 3},
+		{ID: 5, Type: "page", Status: "draft", Title: "Secret"},
+	}}
+	var got []int
+	for _, entry := range e.navigation() {
+		got = append(got, entry.ObjectID)
+	}
+	if !slices.Equal(got, []int{3, 2}) {
+		t.Errorf("page list entries %v, want [3 2]", got)
+	}
+}
+
+func TestSummarizeCountsBlockThemeMenu(t *testing.T) {
+	if got := loadFile(t, "export-block-theme.xml").Summarize().MenuItems; got != 5 {
+		t.Errorf("menu items %d, want 5", got)
+	}
+}

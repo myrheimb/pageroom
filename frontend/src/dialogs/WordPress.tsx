@@ -18,6 +18,7 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
 }) {
   const [step, setStep] = useState<Step>({ kind: "intro" });
   const [images, setImages] = useState(true);
+  const [allowLocal, setAllowLocal] = useState(false);
   const [err, setErr] = useState<AppError | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
   useEffect(() => on("wp:progress", setProgress), []);
@@ -27,6 +28,7 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
     try {
       const path = await api.pickWordPressFile();
       if (!path) return;
+      setAllowLocal(false);
       setStep({ kind: "summary", path, summary: await api.peekWordPress(path) });
     } catch (e) { setErr(e as AppError); }
   };
@@ -35,10 +37,10 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
     setStep({ kind: "working" });
     try {
       if (mode === "new") {
-        const r = await api.createSiteFromWordPress(path, images);
+        const r = await api.createSiteFromWordPress(path, images, allowLocal);
         onSite?.(r.site, r.report);
       } else {
-        const r = await api.importWordPress(path, images);
+        const r = await api.importWordPress(path, images, allowLocal);
         onImported?.(r);
         setStep({ kind: "done", report: r });
       }
@@ -84,6 +86,12 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
           <input type="checkbox" checked={images} onChange={(e) => setImages(e.target.checked)} />
           <span><Image size={13} /> {t.wordpress.downloadImages} <span className="dim">{t.wordpress.mustBeOnline}</span></span>
         </label>
+        {images && s.localHost && (
+          <label className="row" style={{ cursor: "pointer", marginBottom: 12 }}>
+            <input type="checkbox" checked={allowLocal} onChange={(e) => setAllowLocal(e.target.checked)} />
+            <span>{t.wordpress.allowLocalHost(s.localHost)} <span className="dim">{t.wordpress.localHostHint}</span></span>
+          </label>
+        )}
         <ul className="muted small" style={{ paddingLeft: 18, lineHeight: 1.7, margin: 0 }}>
           {s.elementorPages > 0 && <li>{t.wordpress.elementorPages(s.elementorPages)}</li>}
           {s.drafts > 0 && <li>{t.wordpress.drafts(s.drafts)}</li>}

@@ -58,7 +58,7 @@ func newWordPressApp(t *testing.T) (*App, string) {
 func TestCreateSiteFromWordPressSavesThePickedTheme(t *testing.T) {
 	app, exportPath := newWordPressApp(t)
 
-	result, err := app.CreateSiteFromWordPress(exportPath, true)
+	result, err := app.CreateSiteFromWordPress(exportPath, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestImportWordPressKeepsTheSitesTheme(t *testing.T) {
 	app.site = existing
 	before := existing.Config.Theme()
 
-	rep, err := app.ImportWordPress(exportPath, true)
+	rep, err := app.ImportWordPress(exportPath, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestCreateSiteFromWordPressWritesTheHomePage(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			result, err := app.CreateSiteFromWordPress(exportPath, true)
+			result, err := app.CreateSiteFromWordPress(exportPath, true, false)
 			if err != nil {
 				t.Fatal(err)
 			}

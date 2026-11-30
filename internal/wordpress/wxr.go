@@ -202,6 +202,9 @@ type Summary struct {
 	MenuItems int    `json:"menuItems"`
 	// ElementorPages counts the posts and pages built with Elementor.
 	ElementorPages int `json:"elementorPages"`
+	// LocalHost is the export's host when it is on this computer or the local
+	// network. Downloads from it are refused unless the user allows them.
+	LocalHost string `json:"localHost,omitempty"`
 	// Skipped is content of other kinds, like shop products, that
 	// Pageroom doesn't bring over.
 	Skipped []SkippedKind `json:"skipped"`

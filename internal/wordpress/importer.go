@@ -43,19 +43,57 @@ type HTTPFetcher struct {
 	proxied *http.Client
 	proxy   func(*http.Request) (*url.URL, error)
 	lookup  func(ctx context.Context, host string) ([]net.IPAddr, error)
+	// allowedHost is the one private host the user allowed, in lower case.
+	allowedHost string
 }
 
 var errPrivate = errors.New("refusing to download from a private network address")
+
+// errUnresolved is a refusal too, but the host may not exist at all.
+var errUnresolved = fmt.Errorf("%w, and the name can't be looked up", errPrivate)
+
+// localHostTimeout keeps a slow DNS server from holding up the summary step.
+var localHostTimeout = 3 * time.Second
+
+// LocalHost is the host of the export's address when it is on this computer or
+// the local network, and "" otherwise. A lookup that takes too long counts as
+// no.
+func LocalHost(ctx context.Context, link string, lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) string {
+	u, err := url.Parse(link)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateIP(ip) {
+			return host
+		}
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, localHostTimeout)
+	defer cancel()
+	addrs, err := lookup(ctx, host)
+	if err != nil {
+		return ""
+	}
+	if slices.ContainsFunc(addrs, func(addr net.IPAddr) bool { return isPrivateIP(addr.IP) }) {
+		return host
+	}
+	return ""
+}
 
 func isPrivateIP(ip net.IP) bool {
 	return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
-func NewHTTPFetcher() *HTTPFetcher {
-	return newHTTPFetcher(http.ProxyFromEnvironment, net.DefaultResolver.LookupIPAddr)
+// NewHTTPFetcher downloads from the internet. A host that is allowed is
+// downloaded from even when it is on this computer or the local network.
+func NewHTTPFetcher(allowedHost string) *HTTPFetcher {
+	return newHTTPFetcher(http.ProxyFromEnvironment, net.DefaultResolver.LookupIPAddr, allowedHost)
 }
 
-func newHTTPFetcher(proxy func(*http.Request) (*url.URL, error), lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) *HTTPFetcher {
+func newHTTPFetcher(proxy func(*http.Request) (*url.URL, error), lookup func(ctx context.Context, host string) ([]net.IPAddr, error), allowedHost string) *HTTPFetcher {
+	allowedHost = strings.ToLower(allowedHost)
 	guarded := &net.Dialer{
 		Timeout: 15 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
@@ -69,9 +107,18 @@ func newHTTPFetcher(proxy func(*http.Request) (*url.URL, error), lookup func(ctx
 			return nil
 		},
 	}
-	f := &HTTPFetcher{proxy: proxy, lookup: lookup}
+	unguarded := &net.Dialer{Timeout: 15 * time.Second}
+	// The dial gets the host name, so the allowed host is picked out here and
+	// every other name, including one it redirects to, goes through the guard.
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(address); err == nil && allowedHost != "" && strings.ToLower(host) == allowedHost {
+			return unguarded.DialContext(ctx, network, address)
+		}
+		return guarded.DialContext(ctx, network, address)
+	}
+	f := &HTTPFetcher{proxy: proxy, lookup: lookup, allowedHost: allowedHost}
 	f.direct = &http.Client{
-		Transport: &http.Transport{DialContext: guarded.DialContext, TLSHandshakeTimeout: 15 * time.Second},
+		Transport: &http.Transport{DialContext: dial, TLSHandshakeTimeout: 15 * time.Second},
 		Timeout:   2 * time.Minute,
 	}
 	// A proxy does the connecting, so the dial goes to the proxy and the
@@ -93,6 +140,9 @@ func newHTTPFetcher(proxy func(*http.Request) (*url.URL, error), lookup func(ctx
 // name this computer can't resolve is refused too, because a company proxy
 // can reach internal names this computer doesn't know.
 func (f *HTTPFetcher) checkTarget(ctx context.Context, host string) error {
+	if f.allowedHost != "" && strings.ToLower(host) == f.allowedHost {
+		return nil
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if isPrivateIP(ip) {
 			return fmt.Errorf("%w: %s", errPrivate, host)
@@ -101,7 +151,7 @@ func (f *HTTPFetcher) checkTarget(ctx context.Context, host string) error {
 	}
 	addrs, err := f.lookup(ctx, host)
 	if err != nil {
-		return fmt.Errorf("%w: %s does not resolve", errPrivate, host)
+		return fmt.Errorf("%w: %s", errUnresolved, host)
 	}
 	for _, addr := range addrs {
 		if isPrivateIP(addr.IP) {
@@ -173,10 +223,14 @@ type Warning struct {
 }
 
 // refused warns once per host when a download was refused because the host is
-// on this computer or the local network.
+// on this computer or the local network, or because its name can't be looked up.
 func (r *Report) refused(rawURL string, err error) {
 	if !errors.Is(err, errPrivate) {
 		return
+	}
+	key := "privateAddress"
+	if errors.Is(err, errUnresolved) {
+		key = "unresolvableHost"
 	}
 	u, parseErr := url.Parse(rawURL)
 	if parseErr != nil {
@@ -184,11 +238,11 @@ func (r *Report) refused(rawURL string, err error) {
 	}
 	host := u.Hostname()
 	for _, w := range r.Warnings {
-		if w.Key == "privateAddress" && w.Detail == host {
+		if w.Key == key && w.Detail == host {
 			return
 		}
 	}
-	r.Warnings = append(r.Warnings, Warning{Key: "privateAddress", Detail: host})
+	r.Warnings = append(r.Warnings, Warning{Key: key, Detail: host})
 }
 
 // failedHomePage reports why the old home page couldn't be read, which loses

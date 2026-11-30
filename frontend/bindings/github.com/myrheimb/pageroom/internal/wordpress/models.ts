@@ -35,6 +35,12 @@ export interface Summary {
     "elementorPages": number;
 
     /**
+     * LocalHost is the export's host when it is on this computer or the local
+     * network. Downloads from it are refused unless the user allows them.
+     */
+    "localHost"?: string;
+
+    /**
      * Skipped is content of other kinds, like shop products, that
      * Pageroom doesn't bring over.
      */

@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,10 +47,11 @@ func (a *App) PeekWordPress(path string) (*wordpress.Summary, error) {
 		return nil, err
 	}
 	s := e.Summarize()
+	s.LocalHost = wordpress.LocalHost(a.ctx, e.Link, net.DefaultResolver.LookupIPAddr)
 	return &s, nil
 }
 
-func (a *App) runImport(s *site.Site, e *wordpress.Export, download, pickTheme bool) (*wordpress.Report, error) {
+func (a *App) runImport(s *site.Site, e *wordpress.Export, download, allowLocal, pickTheme bool) (*wordpress.Report, error) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
 	section := "posts"
@@ -60,7 +63,11 @@ func (a *App) runImport(s *site.Site, e *wordpress.Export, download, pickTheme b
 	}
 	fetch := a.wordPressFetch
 	if fetch == nil {
-		fetch = wordpress.NewHTTPFetcher()
+		allowed := ""
+		if u, err := url.Parse(e.Link); err == nil && allowLocal {
+			allowed = u.Hostname()
+		}
+		fetch = wordpress.NewHTTPFetcher(allowed)
 	}
 	rep, err := wordpress.Import(ctx, e, wordpress.Options{
 		Site: s, PostsSection: section, DownloadImages: download, NewSite: pickTheme, Fetch: fetch,
@@ -128,8 +135,10 @@ func (a *App) runImport(s *site.Site, e *wordpress.Export, download, pickTheme b
 }
 
 // ImportWordPress imports an export into the open site. The imported pages
-// show up as unpublished changes to review before publishing.
-func (a *App) ImportWordPress(path string, downloadImages bool) (*wordpress.Report, error) {
+// show up as unpublished changes to review before publishing. With
+// allowLocalHost, downloads from the export's own host are allowed even when it
+// is on this computer or the local network.
+func (a *App) ImportWordPress(path string, downloadImages, allowLocalHost bool) (*wordpress.Report, error) {
 	s, err := a.requireSite()
 	if err != nil {
 		return nil, err
@@ -138,7 +147,7 @@ func (a *App) ImportWordPress(path string, downloadImages bool) (*wordpress.Repo
 	if err != nil {
 		return nil, err
 	}
-	return a.runImport(s, e, downloadImages, false)
+	return a.runImport(s, e, downloadImages, allowLocalHost, false)
 }
 
 type WordPressSiteResult struct {
@@ -147,8 +156,8 @@ type WordPressSiteResult struct {
 }
 
 // CreateSiteFromWordPress makes a new site with the starter theme and the
-// export's content, in one step.
-func (a *App) CreateSiteFromWordPress(path string, downloadImages bool) (*WordPressSiteResult, error) {
+// export's content, in one step. allowLocalHost works as in ImportWordPress.
+func (a *App) CreateSiteFromWordPress(path string, downloadImages, allowLocalHost bool) (*WordPressSiteResult, error) {
 	e, err := readExport(path)
 	if err != nil {
 		return nil, err
@@ -180,7 +189,7 @@ func (a *App) CreateSiteFromWordPress(path string, downloadImages bool) (*WordPr
 	if err := s.Reload(); err != nil {
 		return nil, err
 	}
-	rep, err := a.runImport(s, e, downloadImages, true)
+	rep, err := a.runImport(s, e, downloadImages, allowLocalHost, true)
 	if err != nil {
 		return nil, err
 	}

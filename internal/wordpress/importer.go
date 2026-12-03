@@ -757,7 +757,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"audio", "gist", "google-map", "pr-align", "pr-button", "pr-column", "pr-columns", "pr-hero", "pr-video"} {
+	for _, name := range []string{"audio", "gist", "google-map", "pr-align", "pr-button", "pr-column", "pr-columns", "pr-hero", "pr-latest-posts", "pr-video"} {
 		if strings.Contains(md, "{{< "+name+" ") {
 			if err := opt.Site.AddShortcode(name); err != nil {
 				return err

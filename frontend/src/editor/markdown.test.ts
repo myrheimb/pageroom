@@ -4,7 +4,7 @@ import { TableKit } from "@tiptap/extension-table";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
 import { htmlToMarkdown, liftShortcodes, markdownToHtml, stripUnsafeUrls } from "./markdown";
-import { BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, RawHtmlBlock, RawHtmlInline, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
+import { BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, LatestPostsBlock, RawHtmlBlock, RawHtmlInline, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
 
 const roundTrip = (md: string) => htmlToMarkdown(markdownToHtml(md));
 
@@ -83,7 +83,7 @@ const columnsWith = (attributes: string, count: number) =>
 
 function editorFor(markdown: string) {
   return new Editor({
-    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, VideoBlock],
+    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, LatestPostsBlock, VideoBlock],
     content: markdownToHtml(markdown),
   });
 }
@@ -136,6 +136,16 @@ describe("page blocks", () => {
 
     const editor = editorFor(video);
     expect(editor.getJSON().content!.map((node) => node.type)).toEqual(["prVideo"]);
+    editor.destroy();
+  });
+
+  it.each(['{{< pr-latest-posts count="3" >}}\n', "{{< pr-latest-posts >}}\n", 'Before.\n\n{{< pr-latest-posts count="12" >}}\n\nAfter.\n'])("round trips a latest posts block: %s", (md) => {
+    expect(markdownToHtml(md)).toContain('data-pr="latest-posts"');
+    expect(roundTrip(md)).toBe(md);
+
+    const editor = editorFor(md);
+    expect(editor.getJSON().content!.map((node) => node.type)).toContain("prLatestPosts");
+    expect(htmlToMarkdown(editor.getHTML())).toBe(md);
     editor.destroy();
   });
 
@@ -255,6 +265,11 @@ describe("page blocks", () => {
     ["a Vimeo video with a non-numeric id", '{{< pr-video vimeo="abc" >}}\n'],
     ["a video file with an empty src", '{{< pr-video src="" >}}\n'],
     ["a self-closing video", '{{< pr-video id="abc" />}}\n'],
+    ["latest posts with a non-numeric count", '{{< pr-latest-posts count="many" >}}\n'],
+    ["latest posts with a zero count", '{{< pr-latest-posts count="0" >}}\n'],
+    ["latest posts with an unknown attribute", '{{< pr-latest-posts count="3" order="oldest" >}}\n'],
+    ["a self-closing latest posts block", '{{< pr-latest-posts count="3" />}}\n'],
+    ["latest posts inside a column", "{{< pr-columns >}}\n{{< pr-column >}}\n{{< pr-latest-posts >}}\n{{< /pr-column >}}\n\n{{< pr-column >}}\nB\n{{< /pr-column >}}\n{{< /pr-columns >}}\n"],
     ["a banner inside a column", "{{< pr-columns >}}\n{{< pr-column >}}\n{{< pr-hero >}}\nx\n{{< /pr-hero >}}\n{{< /pr-column >}}\n\n{{< pr-column >}}\nB\n{{< /pr-column >}}\n{{< /pr-columns >}}\n"],
     ["cards inside a column", "{{< pr-columns >}}\n{{< pr-column >}}\nA\n{{< /pr-column >}}\n\n{{< pr-column >}}\n{{< pr-cards >}}\n{{< pr-card >}}\nx\n{{< /pr-card >}}\n{{< /pr-cards >}}\n{{< /pr-column >}}\n{{< /pr-columns >}}\n"],
     ["columns inside a column", "{{< pr-columns >}}\n{{< pr-column >}}\n{{< pr-columns >}}\n{{< pr-column >}}\nx\n{{< /pr-column >}}\n{{< /pr-columns >}}\n{{< /pr-column >}}\n\n{{< pr-column >}}\nB\n{{< /pr-column >}}\n{{< /pr-columns >}}\n"],

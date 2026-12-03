@@ -41,6 +41,8 @@ var (
 	gistPath     = regexp.MustCompile(`^(?:[\w-]+/)?[0-9a-f]+$`)
 	alignMarker  = regexp.MustCompile(`(?s)PRALIGNSTART(center|right)\s+(.*?)\s+PRALIGNEND`)
 	buttonMarker = regexp.MustCompile(`PRBUTTON([0-9a-f]+)`)
+	latestPosts  = regexp.MustCompile(`<!--\s*wp:latest-posts(\s[\s\S]*?)?/?-->`)
+	latestMarker = regexp.MustCompile(`PRLATESTPOSTS(\d+)`)
 	columnMarker = regexp.MustCompile(`(?s)PRCOLUMNSSTART([0-9a-f]*)\s+(.*?)\s*PRCOLUMNSEND`)
 	heroMarker   = regexp.MustCompile(`(?s)PRHEROSTART([0-9a-f]*)\s+!\[[^\]]*\]\((\S+?)\)\s*(.*?)\s*PRHEROEND`)
 	moreTag      = regexp.MustCompile(`<!--more\b.*?-->`)
@@ -69,6 +71,14 @@ var fileExts = map[string]bool{
 	".mp4": true, ".odp": true, ".ods": true, ".odt": true, ".oga": true, ".ogg": true, ".ogv": true, ".pdf": true,
 	".ppt": true, ".pptx": true, ".rtf": true, ".txt": true, ".wav": true, ".webm": true, ".xls": true, ".xlsx": true, ".zip": true,
 }
+
+// defaultLatestPosts is how many posts WordPress lists when a Latest Posts
+// block doesn't say.
+const defaultLatestPosts = 5
+
+// maxLatestPosts is the largest count the editor's Latest posts block
+// accepts. A larger one would lock the block.
+const maxLatestPosts = 999
 
 var conv = newConverter()
 
@@ -187,6 +197,17 @@ func expandBlocks(content string, blocks map[int]string, inside map[int]bool) st
 // block IDs to their content.
 func prepare(content string, attachments map[int]string, blocks map[int]string) string {
 	s := expandBlocks(content, blocks, map[int]bool{})
+	s = latestPosts.ReplaceAllStringFunc(s, func(block string) string {
+		var attributes struct {
+			PostsToShow int `json:"postsToShow"`
+		}
+		_ = json.Unmarshal([]byte(latestPosts.FindStringSubmatch(block)[1]), &attributes)
+		if attributes.PostsToShow < 1 {
+			attributes.PostsToShow = defaultLatestPosts
+		}
+		attributes.PostsToShow = min(attributes.PostsToShow, maxLatestPosts)
+		return fmt.Sprintf("<p>PRLATESTPOSTS%d</p>", attributes.PostsToShow)
+	})
 	s = blockComment.ReplaceAllString(s, "")
 	s = moreTag.ReplaceAllString(s, "\n\n<!--more-->\n\n")
 	s = audioSC.ReplaceAllStringFunc(s, func(shortcode string) string {
@@ -372,6 +393,7 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 		decoded, _ := hex.DecodeString(strings.TrimPrefix(marker, "PRBUTTON"))
 		return string(decoded)
 	})
+	md = latestMarker.ReplaceAllString(md, `{{< pr-latest-posts count="$1" >}}`)
 	md = columnMarker.ReplaceAllStringFunc(md, func(marker string) string {
 		parts := columnMarker.FindStringSubmatch(marker)
 		attributes, _ := hex.DecodeString(parts[1])

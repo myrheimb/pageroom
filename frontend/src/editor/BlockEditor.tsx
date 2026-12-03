@@ -10,7 +10,7 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import { AlignCenter, AlignLeft, AlignRight, Bold, CheckSquare, Trash2, Code, Columns2, Columns3, GripVertical, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered, PanelTop, Plus, Quote, Strikethrough, Type, Unlink, Underline } from "lucide-react";
 import { htmlToMarkdown, markdownToHtml } from "./markdown";
-import { alignableBlock, BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, RawHtmlBlock, RawHtmlInline, setBlockAlign, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
+import { alignableBlock, BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, LatestPostsBlock, RawHtmlBlock, RawHtmlInline, setBlockAlign, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
 import { SlashCommand, type SlashHooks } from "./slash";
 import { deleteBlock, turnInto, turnIntoTargets, type Target } from "./blockMenu";
 import { t } from "../i18n";
@@ -83,6 +83,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       ColumnsBlock,
       ColumnBlock,
       ButtonBlock,
+      LatestPostsBlock,
       VideoBlock,
       ShortcodeBlock,
       ShortcodeInline,

@@ -4,7 +4,7 @@ import { NodeSelection, Plugin } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type NodeViewProps } from "@tiptap/react";
 import { useState } from "react";
-import { AlertTriangle, AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowLeft, ArrowRight, ArrowLeftRight, Code2, GripVertical, Image as ImageIcon, Plus, Puzzle, Scissors, Trash2, RefreshCw, SquarePlay } from "lucide-react";
+import { AlertTriangle, AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowLeft, ArrowRight, ArrowLeftRight, Code2, GripVertical, Image as ImageIcon, Newspaper, Plus, Puzzle, Scissors, Trash2, RefreshCw, SquarePlay } from "lucide-react";
 import { b64, describeShortcode, unb64 } from "./markdown";
 import { t } from "../i18n";
 
@@ -331,6 +331,24 @@ function VideoView({ node, deleteNode }: NodeViewProps) {
   );
 }
 
+function LatestPostsView({ node, updateAttributes, deleteNode }: NodeViewProps) {
+  return (
+    <NodeViewWrapper className="atom-block pr-latest-posts-block" data-drag-handle contentEditable={false}>
+      <div className="ab-icon"><Newspaper size={16} /></div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="ab-title">{t.slash.latestPosts}</div>
+        <input
+          type="number" min={1} max={999} className="pr-latest-posts-count" value={node.attrs.count} placeholder={t.editor.latestPostsCount} aria-label={t.editor.latestPostsCount}
+          onChange={(e) => /^([1-9]\d{0,2})?$/.test(e.target.value) && updateAttributes({ count: e.target.value })} onKeyDown={(e) => e.stopPropagation()}
+        />
+      </div>
+      <button type="button" className="btn sm ghost danger" onClick={() => deleteNode()}>
+        <Trash2 size={13} /> {t.common.remove}
+      </button>
+    </NodeViewWrapper>
+  );
+}
+
 function CardsView({ node, editor, getPos, updateAttributes }: NodeViewProps) {
   const addCard = () => {
     const pos = getPos();
@@ -564,5 +582,11 @@ export const VideoBlock = pageBlock("prVideo", "video", "", ["id", "vimeo", "src
   atom: true,
   renderHTML({ HTMLAttributes }) {
     return ["div", mergeAttributes({ "data-pr": "video" }, HTMLAttributes)];
+  },
+});
+export const LatestPostsBlock = pageBlock("prLatestPosts", "latest-posts", "", ["count"], "block", LatestPostsView).extend({
+  atom: true,
+  renderHTML({ HTMLAttributes }) {
+    return ["div", mergeAttributes({ "data-pr": "latest-posts" }, HTMLAttributes)];
   },
 });

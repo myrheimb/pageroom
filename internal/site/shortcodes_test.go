@@ -132,7 +132,7 @@ func buildPageSite(t *testing.T, theme, page string, extraEnv ...string) string 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"pr-align", "pr-button", "pr-card", "pr-cards", "pr-column", "pr-columns", "pr-hero", "pr-video"} {
+	for _, name := range []string{"pr-align", "pr-button", "pr-card", "pr-cards", "pr-column", "pr-columns", "pr-hero", "pr-latest-posts", "pr-video"} {
 		if err := s.AddShortcode(name); err != nil {
 			t.Fatal(err)
 		}
@@ -219,6 +219,46 @@ func TestBlockTemplatesBuildOnEveryStarterTheme(t *testing.T) {
 			}
 			if strings.Index(html, "Before.") > strings.Index(html, `<section class="pr-hero">`) || strings.Index(html, "After.") < strings.Index(html, `<a class="pr-button" href="/contact/">`) {
 				t.Error("blocks are not between the paragraphs")
+			}
+		})
+	}
+}
+
+func TestLatestPostsListsTheNewestPostsOnEveryStarterTheme(t *testing.T) {
+	const page = `---
+title: News
+---
+
+{{< pr-latest-posts count="1" >}}
+
+{{< pr-columns >}}
+{{< pr-column >}}
+{{< pr-latest-posts >}}
+{{< /pr-column >}}
+
+{{< pr-column >}}
+Other.
+{{< /pr-column >}}
+{{< /pr-columns >}}
+`
+	for _, theme := range starterThemes {
+		t.Run(theme, func(t *testing.T) {
+			raw, err := os.ReadFile(buildPageSite(t, theme, page))
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(raw)
+			if got := strings.Count(html, `<ul class="pr-latest-posts">`); got != 2 {
+				t.Fatalf("%d lists, want 2", got)
+			}
+			if got := strings.Count(html, `<a href="/posts/welcome/">Hello, world</a>`); got != 2 {
+				t.Errorf("%d links to the welcome post, want 2", got)
+			}
+			if !strings.Contains(html, `<time datetime="2026-01-01">`) || !strings.Contains(html, ".pr-latest-posts {") {
+				t.Error("the date or the style is missing")
+			}
+			if strings.Contains(html, "<!--pr-button") || strings.Contains(html, "<!--/pr-button") {
+				t.Error("a marker is left in the page")
 			}
 		})
 	}

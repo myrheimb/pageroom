@@ -1129,3 +1129,59 @@ func TestImportKeepsThePostsPage(t *testing.T) {
 		})
 	}
 }
+
+func TestImportMapsLatestPostsBlock(t *testing.T) {
+	files := map[string]string{"http://hannahsbakery.test": `<html><body class="home page-template page-id-21"></body></html>`}
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Import(context.Background(), loadFile(t, "export-block-theme.xml"), Options{Site: s, DownloadImages: true, NewSite: true, Fetch: homepageFetcher{files}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := os.ReadFile(filepath.Join(root, "content", "_index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(home), "## From the journal\n\n{{< pr-latest-posts count=\"3\" >}}\n") {
+		t.Errorf("home page:\n%s", home)
+	}
+	if _, err := os.Stat(filepath.Join(root, "layouts", "shortcodes", "pr-latest-posts.html")); err != nil {
+		t.Errorf("the shortcode template is missing: %v", err)
+	}
+	if strings.Contains(string(home), "wp:latest-posts") {
+		t.Errorf("block comment left in the home page:\n%s", home)
+	}
+}
+
+func TestLatestPostsBlock(t *testing.T) {
+	tests := []struct {
+		name  string
+		block string
+		want  string
+	}{
+		{"no attributes", `<!-- wp:latest-posts /-->`, "5"},
+		{"a count", `<!-- wp:latest-posts {"postsToShow":3} /-->`, "3"},
+		{"nested style and a count", `<!-- wp:latest-posts {"postsToShow":4,"displayPostDate":true,"style":{"spacing":{"margin":{"top":"var:preset|spacing|40"}},"typography":{"fontSize":"1.2rem"}}} /-->`, "4"},
+		{"nested style and no count", `<!-- wp:latest-posts {"style":{"spacing":{"padding":{"left":"1rem"}}},"className":"is-style-default"} /-->`, "5"},
+		{"a count over what the editor accepts", `<!-- wp:latest-posts {"postsToShow":2500} /-->`, "999"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			md, _, err := toMarkdown(prepare("<p>Before.</p>\n"+test.block+"\n<p>After.</p>", nil, nil), "", nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "Before.\n\n{{< pr-latest-posts count=\"" + test.want + "\" >}}\n\nAfter.\n"; md != want {
+				t.Errorf("markdown %q, want %q", md, want)
+			}
+		})
+	}
+}

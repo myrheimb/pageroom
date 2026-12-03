@@ -7,7 +7,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { htmlToMarkdown, markdownToHtml } from "./markdown";
-import { alignableBlock, BlockAlign, ButtonBlock, cardDropGap, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, RawHtmlBlock, RawHtmlInline, setBlockAlign, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
+import { alignableBlock, BlockAlign, ButtonBlock, cardDropGap, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, LatestPostsBlock, RawHtmlBlock, RawHtmlInline, setBlockAlign, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
 import { availableItems, slashItems } from "./slash";
 import { t } from "../i18n";
 
@@ -17,7 +17,7 @@ vi.stubGlobal("requestAnimationFrame", () => 0);
 function setup(markdown = "", prompt: () => Promise<string | null> = async () => null) {
   const addPageBlock = vi.fn(async () => true);
   const editor = new Editor({
-    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, VideoBlock],
+    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, LatestPostsBlock, VideoBlock],
     content: markdownToHtml(markdown),
   });
   const items = slashItems({ pickImage: async () => null, prompt, addContactForm: async () => false, addPageBlock });
@@ -126,7 +126,7 @@ describe("moving blocks", () => {
 
 async function mount(markdown: string) {
   const editor = new Editor({
-    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, VideoBlock],
+    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, LatestPostsBlock, VideoBlock],
     content: markdownToHtml(markdown),
   });
   const host = document.createElement("div");
@@ -514,6 +514,48 @@ describe("alignment", () => {
   ])("keeps an aligned %s through the editor", (_label, source) => {
     const { editor, markdown } = setup(source);
     expect(markdown()).toBe(source);
+    editor.destroy();
+  });
+});
+
+describe("latest posts on the canvas", () => {
+  const block = '{{< pr-latest-posts count="3" >}}';
+
+  it("inserts the block from the menu with five posts", async () => {
+    const { editor, addPageBlock, markdown, insert } = setup();
+    await insert(t.slash.latestPosts);
+    expect(addPageBlock).toHaveBeenCalledWith("latestPosts");
+    expect(editor.getJSON().content![0].type).toBe("prLatestPosts");
+    expect(markdown()).toBe('{{< pr-latest-posts count="5" >}}\n');
+    editor.destroy();
+  });
+
+  it("changes the number of posts with the visible field", async () => {
+    const { editor, host, markdown } = await mount(`${block}\n\nText.\n`);
+    const field = inputWith(host, t.editor.latestPostsCount);
+    expect(field.value).toBe("3");
+
+    await typeInto(field, "8");
+    expect(markdown()).toBe(`{{< pr-latest-posts count="8" >}}\n\nText.\n`);
+    editor.destroy();
+  });
+
+  it("moves past other content", () => {
+    const { editor, markdown } = setup(`${block}\n\nMiddle.\n\n{{< pr-button link="/" >}}Go{{< /pr-button >}}\n`);
+    const posts = find(editor, "prLatestPosts");
+    editor.commands.command(({ tr, state }) => {
+      tr.delete(posts.pos, posts.pos + posts.size);
+      tr.insert(tr.doc.content.size, state.doc.nodeAt(posts.pos)!);
+      return true;
+    });
+    expect(markdown()).toBe(`Middle.\n\n{{< pr-button link="/" >}}Go{{< /pr-button >}}\n\n${block}\n`);
+    editor.destroy();
+  });
+
+  it("is removed with the visible control", async () => {
+    const { editor, host, markdown } = await mount(`Before.\n\n${block}\n\nAfter.\n`);
+    await press(Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === t.common.remove));
+    expect(markdown()).toBe("Before.\n\nAfter.\n");
     editor.destroy();
   });
 });

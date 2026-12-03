@@ -411,6 +411,7 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 		attributes, _ := hex.DecodeString(parts[1])
 		return `{{< pr-hero image="` + parts[2] + `"` + string(attributes) + " >}}\n" + parts[3] + "\n{{< /pr-hero >}}"
 	})
+	md = imagesOnTheirOwnLine(md)
 	md = addFootnotes(md, footnotes)
 	// Longest URLs first so a sized variant isn't partially replaced.
 	for _, from := range sortedByLength(local) {
@@ -472,8 +473,12 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 }
 
 var (
-	codeFence  = regexp.MustCompile("^ {0,3}(```|~~~)")
-	listMarker = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s`)
+	inlineImage = regexp.MustCompile(`!\[[^\]]*\]\((?:<[^>]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+"[^"]*")?\)`)
+	wholeLine   = regexp.MustCompile(`.+`)
+	// Lines that aren't a plain paragraph keep their images, so a list item stays whole.
+	notParagraph = regexp.MustCompile(`^(?:\s|>|#|\||\{\{)`)
+	codeFence    = regexp.MustCompile("^ {0,3}(```|~~~)")
+	listMarker   = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s`)
 )
 
 // replaceOutsideCode applies re to every line of md except those in fenced or
@@ -586,4 +591,30 @@ func plainText(s string) string {
 	s = regexp.MustCompile(`<[^>]+>`).ReplaceAllString(s, " ")
 	s = html.UnescapeString(s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// imagesOnTheirOwnLine moves an image out of the paragraph it sits in, as the
+// editor does. It keeps the form the editor writes back, so opening a page
+// doesn't rewrite it. An image in a link stays in its line.
+func imagesOnTheirOwnLine(md string) string {
+	return replaceOutsideCode(md, wholeLine, func(line string) string {
+		if notParagraph.MatchString(line) || listMarker.MatchString(line) {
+			return line
+		}
+		var parts []string
+		rest, split := line, false
+		for _, loc := range inlineImage.FindAllStringIndex(line, -1) {
+			if strings.HasSuffix(line[:loc[0]], "[") && strings.HasPrefix(line[loc[1]:], "](") {
+				continue
+			}
+			parts = append(parts, strings.TrimSpace(line[len(line)-len(rest):loc[0]]), line[loc[0]:loc[1]])
+			rest, split = line[loc[1]:], true
+		}
+		if !split {
+			return line
+		}
+		parts = append(parts, strings.TrimSpace(rest))
+		parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+		return strings.Join(parts, "\n\n")
+	})
 }

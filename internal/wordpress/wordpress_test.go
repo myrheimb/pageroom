@@ -1185,3 +1185,51 @@ func TestLatestPostsBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestImportPutsAnImageInAParagraphOnItsOwnLine(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Import(context.Background(), loadFile(t, "export-elementor.xml"), Options{Site: s, NewSite: true, Fetch: &fakeFetcher{}}); err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.ReadFile(filepath.Join(root, "content/home/index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[Our story](/about/) The best sourdough in the city. I cycle across town every Saturday for it.\n\n" +
+		"![](http://hannahs-elementor.test/wp-content/plugins/elementor/assets/images/placeholder.png)\n\n" +
+		"Ola N. Regular since 2010\n"
+	if !strings.Contains(string(home), want) {
+		t.Errorf("image not on its own line:\n%s", home)
+	}
+}
+
+func TestImagesOnTheirOwnLine(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"image alone":       {"![a](b.jpg)", "![a](b.jpg)"},
+		"between text":      {"one ![a](b.jpg) two", "one\n\n![a](b.jpg)\n\ntwo"},
+		"after text":        {"one ![a](b.jpg)", "one\n\n![a](b.jpg)"},
+		"two images":        {"![a](b.jpg) ![c](d.jpg)", "![a](b.jpg)\n\n![c](d.jpg)"},
+		"parentheses":       {"one ![a](b_(1).jpg) two", "one\n\n![a](b_(1).jpg)\n\ntwo"},
+		"angle brackets":    {"one ![a](<b c.jpg>) two", "one\n\n![a](<b c.jpg>)\n\ntwo"},
+		"title":             {`one ![a](b.jpg "t") two`, "one\n\n![a](b.jpg \"t\")\n\ntwo"},
+		"linked image":      {"one [![a](b.jpg)](/c/) two", "one [![a](b.jpg)](/c/) two"},
+		"list item":         {"- one ![a](b.jpg)", "- one ![a](b.jpg)"},
+		"quote":             {"> one ![a](b.jpg)", "> one ![a](b.jpg)"},
+		"heading":           {"# one ![a](b.jpg)", "# one ![a](b.jpg)"},
+		"fenced code":       {"```\none ![a](b.jpg)\n```", "```\none ![a](b.jpg)\n```"},
+		"after a paragraph": {"x\n\none ![a](b.jpg)", "x\n\none\n\n![a](b.jpg)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := imagesOnTheirOwnLine(tc.in); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

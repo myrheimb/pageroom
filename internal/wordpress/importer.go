@@ -328,6 +328,8 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		}
 	}
 
+	postsPage := findPostsPage(ctx, e, opt, homePage)
+
 	attachments := map[int]string{}
 	blocks := map[int]string{}
 	byID := map[int]*Item{}
@@ -342,7 +344,7 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		case "wp_block":
 			blocks[it.ID] = it.Content
 		case "post", "page":
-			if it.Status == "trash" || it.Status == "auto-draft" || it.Status == "inherit" {
+			if it.Status == "trash" || it.Status == "auto-draft" || it.Status == "inherit" || it == postsPage {
 				continue
 			}
 			content = append(content, it)
@@ -374,7 +376,9 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		dir := path.Join(s.ContentDir, opt.PostsSection, slug)
 		if it.Type == "page" {
 			dir = path.Join(s.ContentDir, slug)
-			if parent := byID[it.Parent]; parent != nil && parent.Type == "page" && it.Parent != it.ID {
+			// A child of the posts page stays out of the posts section, or Hugo
+			// would list it as a post.
+			if parent := byID[it.Parent]; parent != nil && parent.Type == "page" && it.Parent != it.ID && parent != postsPage {
 				pp := place(parent)
 				dir = path.Join(path.Dir(pp.file), slug)
 			}
@@ -395,6 +399,10 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		_ = mkdirAll(filepath.Join(s.Root, filepath.FromSlash(rel)))
 		return p
 	}
+	if postsPage != nil {
+		sectionDir := path.Join(s.ContentDir, opt.PostsSection)
+		plans[postsPage.ID] = &planned{item: postsPage, file: sectionDir + "/_index.md", url: "/" + opt.PostsSection + "/", section: true}
+	}
 	for _, it := range content {
 		place(it)
 	}
@@ -402,6 +410,11 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 	for _, p := range order {
 		if old := oldPath(p.item.Link, base); old != "" && p.url != "/" {
 			pages[oldPathKey(old)] = pageLink{url: p.url, title: p.item.Title}
+		}
+	}
+	if postsPage != nil {
+		if old := oldPath(postsPage.Link, base); old != "" {
+			pages[oldPathKey(old)] = pageLink{url: plans[postsPage.ID].url, title: postsPage.Title}
 		}
 	}
 
@@ -426,6 +439,11 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		}
 	}
 
+	if postsPage != nil {
+		if err := writePostsPage(opt, postsPage, oldPath(postsPage.Link, base)); err != nil {
+			return rep, err
+		}
+	}
 	if len(rep.ContactForms) > 0 {
 		if err := opt.Site.AddContactForm(); err != nil {
 			return rep, err
@@ -485,6 +503,70 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		opt.Progress(len(order), len(order), "")
 	}
 	return rep, nil
+}
+
+var bodyClass = regexp.MustCompile(`(?is)<body[^>]*\sclass=["']([^"']*)["']`)
+
+// findPostsPage is the published page without content that the old site shows
+// as its list of posts, which only the page's own address can tell, since the
+// export doesn't say which page that is. It looks only when the home page is a
+// static page, because otherwise the home page is the list.
+func findPostsPage(ctx context.Context, e *Export, opt Options, homePage []byte) *Item {
+	homeID := homePageID(homePage)
+	if homeID == 0 {
+		return nil
+	}
+	for i := range e.Items {
+		it := &e.Items[i]
+		if it.Type != "page" || it.Status != "publish" || it.ID == homeID || strings.TrimSpace(it.Content) != "" {
+			continue
+		}
+		page, err := opt.Fetch.Get(ctx, it.Link)
+		if err != nil {
+			continue
+		}
+		if match := bodyClass.FindSubmatch(page); match != nil && slices.Contains(strings.Fields(string(match[1])), "blog") {
+			return it
+		}
+	}
+	return nil
+}
+
+// writePostsPage gives the posts section the old posts page's title and old
+// address.
+func writePostsPage(opt Options, it *Item, old string) error {
+	s := opt.Site
+	rel := path.Join(s.ContentDir, opt.PostsSection, "_index.md")
+	title := firstNonEmpty(it.Title, "Untitled")
+	keepOld := old != "" && old != "/"+opt.PostsSection+"/"
+	page, err := s.GetPage(rel)
+	if err == nil {
+		set := map[string]any{"title": title}
+		aliases := site.Aliases(page.Fields["aliases"])
+		if keepOld && !slices.Contains(aliases, any(old)) {
+			set["aliases"] = append(aliases, old)
+		}
+		_, err = s.SavePage(site.SaveRequest{Path: rel, Set: set})
+		return err
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	doc, _ := frontmatter.Parse(nil)
+	format := s.DefaultFormat()
+	_ = doc.Set("title", title, format)
+	if keepOld {
+		_ = doc.Set("aliases", []any{old}, format)
+	}
+	out, err := doc.Bytes()
+	if err != nil {
+		return err
+	}
+	full := filepath.Join(s.Root, filepath.FromSlash(rel))
+	if err := mkdirAll(filepath.Dir(full)); err != nil {
+		return err
+	}
+	return fsutil.CreateExclusive(full, bytes.NewReader(out))
 }
 
 var bodyPageID = regexp.MustCompile(`(?is)<body[^>]*\sclass=["'][^"']*?\bpage-id-(\d+)`)

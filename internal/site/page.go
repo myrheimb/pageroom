@@ -635,18 +635,29 @@ func (s *Site) addAlias(rel, oldURL string) error {
 	if err != nil || p.ParseError != "" || p.URL == oldURL || oldURL == "/" {
 		return err
 	}
-	var aliases []any
-	if a, ok := p.Fields["aliases"].([]any); ok {
-		aliases = a
-	}
-	for _, a := range aliases {
-		if a == oldURL {
-			return nil
-		}
+	aliases := Aliases(p.Fields["aliases"])
+	if slices.Contains(aliases, any(oldURL)) {
+		return nil
 	}
 	aliases = append(aliases, oldURL)
 	_, err = s.SavePage(SaveRequest{Path: rel, Set: map[string]any{"aliases": aliases}})
 	return err
+}
+
+// Aliases reads an `aliases` value in any form Hugo accepts, a list or a
+// single string of addresses separated by spaces.
+func Aliases(value any) []any {
+	switch v := value.(type) {
+	case []any:
+		return v
+	case string:
+		var aliases []any
+		for _, a := range strings.Fields(v) {
+			aliases = append(aliases, a)
+		}
+		return aliases
+	}
+	return nil
 }
 
 // DeletePage moves a page (every translation, or bundle, or whole section)

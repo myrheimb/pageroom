@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1015,5 +1016,116 @@ func TestPageListBecomesOneEntryPerTopLevelPage(t *testing.T) {
 func TestSummarizeCountsBlockThemeMenu(t *testing.T) {
 	if got := loadFile(t, "export-block-theme.xml").Summarize().MenuItems; got != 5 {
 		t.Errorf("menu items %d, want 5", got)
+	}
+}
+
+func TestImportKeepsThePostsPage(t *testing.T) {
+	files := map[string]string{
+		"http://hannahsbakery.test":          `<html><body class="home page-template page-id-21"></body></html>`,
+		"http://hannahsbakery.test/journal/": `<html><body class="page-template blog page-id-20"></body></html>`,
+	}
+	const removeIndex = "remove"
+	tests := []struct {
+		name      string
+		section   string
+		index     string
+		downloads bool
+		posts     bool
+		aliases   []any
+		teamFile  string
+	}{
+		{name: "home page fetched", section: "posts", downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "section has no index file", section: "posts", index: removeIndex, downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "downloads off", section: "posts", downloads: false, posts: false},
+		{name: "existing TOML aliases kept", section: "posts", index: "+++\ntitle = 'Blog'\naliases = ['/blog/']\n+++\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "existing YAML aliases kept", section: "posts", index: "---\ntitle: Blog\naliases:\n  - /blog/\n---\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "existing single alias kept", section: "posts", index: "+++\ntitle = 'Blog'\naliases = '/blog/'\n+++\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "existing JSON aliases kept", section: "posts", index: "{\"title\": \"Blog\", \"aliases\": [\"/blog/\"]}\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "empty YAML aliases", section: "posts", index: "---\ntitle: Blog\naliases:\n---\n", downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "old address already an alias", section: "posts", index: "+++\ntitle = 'Blog'\naliases = ['/journal/']\n+++\n", downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "old address is the section's", section: "journal", index: "+++\ntitle = 'Blog'\n+++\n", downloads: true, posts: true},
+		{name: "child of the posts page", section: "posts", downloads: true, posts: true, aliases: []any{"/journal/"}, teamFile: "content/team/index.md"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "site")
+			if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+				t.Fatal(err)
+			}
+			index := filepath.Join(root, "content", test.section, "_index.md")
+			switch test.index {
+			case "":
+			case removeIndex:
+				if err := os.Remove(index); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.MkdirAll(filepath.Dir(index), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(index, []byte(test.index), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := site.Open(root, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			export := loadFile(t, "export-block-theme.xml")
+			if test.teamFile != "" {
+				team := slices.IndexFunc(export.Items, func(item Item) bool { return item.Title == "Our team" })
+				export.Items[team].Parent = 20
+			}
+
+			rep, err := Import(context.Background(), export, Options{Site: s, PostsSection: test.section, DownloadImages: test.downloads, NewSite: true, Fetch: homepageFetcher{files}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if test.teamFile != "" {
+				if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(test.teamFile))); err != nil {
+					t.Errorf("child of the posts page not at %s: %v", test.teamFile, err)
+				}
+			}
+
+			_, journalErr := os.Stat(filepath.Join(root, "content", "journal", "index.md"))
+			if got := journalErr == nil; got == test.posts {
+				t.Errorf("content/journal/index.md exists %v, want %v", got, !test.posts)
+			}
+			if wantPages := map[bool]int{true: 5, false: 6}[test.posts]; rep.Pages != wantPages {
+				t.Errorf("pages %d, want %d", rep.Pages, wantPages)
+			}
+			page, err := s.GetPage(path.Join("content", test.section, "_index.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := page.Fields["title"], map[bool]string{true: "Journal", false: "Blog"}[test.posts]; got != want {
+				t.Errorf("posts list title %v, want %s", got, want)
+			}
+			gotAliases, hasAliases := page.Fields["aliases"]
+			if test.aliases == nil && hasAliases {
+				t.Errorf("posts list has aliases %#v, want no aliases key", gotAliases)
+			}
+			if test.aliases != nil && !reflect.DeepEqual(gotAliases, test.aliases) {
+				t.Errorf("posts list aliases %#v, want %#v", gotAliases, test.aliases)
+			}
+
+			if err := s.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			menus, err := s.Menus()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mainMenu := slices.IndexFunc(menus, func(menu site.Menu) bool { return menu.Name == "main" })
+			if mainMenu < 0 {
+				t.Fatalf("no main menu in %+v", menus)
+			}
+			want := map[bool]string{true: "/" + test.section, false: "/journal"}[test.posts]
+			if got := menus[mainMenu].Items[0]; got.Name != "Journal" || got.PageRef != want {
+				t.Errorf("first menu entry %+v, want Journal at %s", got, want)
+			}
+		})
 	}
 }

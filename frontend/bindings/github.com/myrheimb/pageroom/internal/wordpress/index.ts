@@ -4,5 +4,6 @@
 export type {
     Report,
     SkippedKind,
-    Summary
+    Summary,
+    Warning
 } from "./models.js";

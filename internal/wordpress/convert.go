@@ -41,6 +41,8 @@ var (
 	gistPath     = regexp.MustCompile(`^(?:[\w-]+/)?[0-9a-f]+$`)
 	alignMarker  = regexp.MustCompile(`(?s)PRALIGNSTART(center|right)\s+(.*?)\s+PRALIGNEND`)
 	buttonMarker = regexp.MustCompile(`PRBUTTON([0-9a-f]+)`)
+	latestPosts  = regexp.MustCompile(`<!--\s*wp:latest-posts(\s[\s\S]*?)?/?-->`)
+	latestMarker = regexp.MustCompile(`PRLATESTPOSTS(\d+)`)
 	columnMarker = regexp.MustCompile(`(?s)PRCOLUMNSSTART([0-9a-f]*)\s+(.*?)\s*PRCOLUMNSEND`)
 	heroMarker   = regexp.MustCompile(`(?s)PRHEROSTART([0-9a-f]*)\s+!\[[^\]]*\]\((\S+?)\)\s*(.*?)\s*PRHEROEND`)
 	moreTag      = regexp.MustCompile(`<!--more\b.*?-->`)
@@ -55,7 +57,7 @@ var (
 	imgSrc       = regexp.MustCompile(`(?i)<img\b[^>]*?\bsrc=["']([^"']+)["']`)
 	mediaSrc     = regexp.MustCompile(`(?i)<(?:audio|video|source)\b[^>]*?\bsrc=["']([^"']+)["']`)
 	linkHref     = regexp.MustCompile(`(?i)<a\b[^>]*?\bhref=["']([^"']+)["']`)
-	otherSC      = regexp.MustCompile(`\[([a-z][\w-]*)(?:\s[^\]]*)?\]`)
+	otherSC      = regexp.MustCompile(`\[([a-z][\w\\-]*)(?:\s[^\]]*)?\]`)
 	cf7SC        = regexp.MustCompile(`\\?\[contact-form-7(\s[^\]]*)?\]`)
 	cf7ID        = regexp.MustCompile(`\bid=["']?(\w+)`)
 	cf7Field     = regexp.MustCompile(`\[(\w+)\*?\s+([\w-]+)`)
@@ -69,6 +71,14 @@ var fileExts = map[string]bool{
 	".mp4": true, ".odp": true, ".ods": true, ".odt": true, ".oga": true, ".ogg": true, ".ogv": true, ".pdf": true,
 	".ppt": true, ".pptx": true, ".rtf": true, ".txt": true, ".wav": true, ".webm": true, ".xls": true, ".xlsx": true, ".zip": true,
 }
+
+// defaultLatestPosts is how many posts WordPress lists when a Latest Posts
+// block doesn't say.
+const defaultLatestPosts = 5
+
+// maxLatestPosts is the largest count the editor's Latest posts block
+// accepts. A larger one would lock the block.
+const maxLatestPosts = 999
 
 var conv = newConverter()
 
@@ -187,6 +197,17 @@ func expandBlocks(content string, blocks map[int]string, inside map[int]bool) st
 // block IDs to their content.
 func prepare(content string, attachments map[int]string, blocks map[int]string) string {
 	s := expandBlocks(content, blocks, map[int]bool{})
+	s = latestPosts.ReplaceAllStringFunc(s, func(block string) string {
+		var attributes struct {
+			PostsToShow int `json:"postsToShow"`
+		}
+		_ = json.Unmarshal([]byte(latestPosts.FindStringSubmatch(block)[1]), &attributes)
+		if attributes.PostsToShow < 1 {
+			attributes.PostsToShow = defaultLatestPosts
+		}
+		attributes.PostsToShow = min(attributes.PostsToShow, maxLatestPosts)
+		return fmt.Sprintf("<p>PRLATESTPOSTS%d</p>", attributes.PostsToShow)
+	})
 	s = blockComment.ReplaceAllString(s, "")
 	s = moreTag.ReplaceAllString(s, "\n\n<!--more-->\n\n")
 	s = audioSC.ReplaceAllStringFunc(s, func(shortcode string) string {
@@ -241,6 +262,32 @@ func prepare(content string, attachments map[int]string, blocks map[int]string) 
 		s = strings.Join(paras, "\n")
 	}
 	return markLayout(s)
+}
+
+var (
+	galleryBlock  = regexp.MustCompile(`wp-block-gallery|\[gallery[\s\]]`)
+	pullquoteHTML = regexp.MustCompile(`wp-block-pullquote`)
+	coverOverlay  = regexp.MustCompile(`class="[^"]*\b(?:wp-block-cover__background|has-background-dim)\b[^"]*"`)
+)
+
+// simplifiedBlocks names the blocks in content that come over as something
+// plainer: a gallery as stacked images, a cover without its dimmed overlay
+// and a pullquote as a plain quote.
+func simplifiedBlocks(content string) []string {
+	var keys []string
+	if galleryBlock.MatchString(content) {
+		keys = append(keys, "gallery")
+	}
+	for _, class := range coverOverlay.FindAllString(content, -1) {
+		if !strings.Contains(class, "has-background-dim-0") {
+			keys = append(keys, "cover")
+			break
+		}
+	}
+	if pullquoteHTML.MatchString(content) {
+		keys = append(keys, "pullquote")
+	}
+	return keys
 }
 
 // fileURLs lists the images and files the content shows or links to.
@@ -346,6 +393,7 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 		decoded, _ := hex.DecodeString(strings.TrimPrefix(marker, "PRBUTTON"))
 		return string(decoded)
 	})
+	md = latestMarker.ReplaceAllString(md, `{{< pr-latest-posts count="$1" >}}`)
 	md = columnMarker.ReplaceAllStringFunc(md, func(marker string) string {
 		parts := columnMarker.FindStringSubmatch(marker)
 		attributes, _ := hex.DecodeString(parts[1])
@@ -363,6 +411,7 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 		attributes, _ := hex.DecodeString(parts[1])
 		return `{{< pr-hero image="` + parts[2] + `"` + string(attributes) + " >}}\n" + parts[3] + "\n{{< /pr-hero >}}"
 	})
+	md = imagesOnTheirOwnLine(md)
 	md = addFootnotes(md, footnotes)
 	// Longest URLs first so a sized variant isn't partially replaced.
 	for _, from := range sortedByLength(local) {
@@ -414,7 +463,7 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 	var warnings []string
 	seen := map[string]bool{}
 	for _, m := range otherSC.FindAllStringSubmatch(md, -1) {
-		name := m[1]
+		name := strings.ReplaceAll(m[1], `\`, "")
 		if !seen[name] && !isMarkdownLinkText(md, m[0]) {
 			seen[name] = true
 			warnings = append(warnings, name)
@@ -424,8 +473,12 @@ func toMarkdown(prepared, footnotes string, local map[string]string, oldBase *ur
 }
 
 var (
-	codeFence  = regexp.MustCompile("^ {0,3}(```|~~~)")
-	listMarker = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s`)
+	inlineImage = regexp.MustCompile(`!\[[^\]]*\]\((?:<[^>]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+"[^"]*")?\)`)
+	wholeLine   = regexp.MustCompile(`.+`)
+	// Lines that aren't a plain paragraph keep their images, so a list item stays whole.
+	notParagraph = regexp.MustCompile(`^(?:\s|>|#|\||\{\{)`)
+	codeFence    = regexp.MustCompile("^ {0,3}(```|~~~)")
+	listMarker   = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s`)
 )
 
 // replaceOutsideCode applies re to every line of md except those in fenced or
@@ -538,4 +591,30 @@ func plainText(s string) string {
 	s = regexp.MustCompile(`<[^>]+>`).ReplaceAllString(s, " ")
 	s = html.UnescapeString(s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// imagesOnTheirOwnLine moves an image out of the paragraph it sits in, as the
+// editor does. It keeps the form the editor writes back, so opening a page
+// doesn't rewrite it. An image in a link stays in its line.
+func imagesOnTheirOwnLine(md string) string {
+	return replaceOutsideCode(md, wholeLine, func(line string) string {
+		if notParagraph.MatchString(line) || listMarker.MatchString(line) {
+			return line
+		}
+		var parts []string
+		rest, split := line, false
+		for _, loc := range inlineImage.FindAllStringIndex(line, -1) {
+			if strings.HasSuffix(line[:loc[0]], "[") && strings.HasPrefix(line[loc[1]:], "](") {
+				continue
+			}
+			parts = append(parts, strings.TrimSpace(line[len(line)-len(rest):loc[0]]), line[loc[0]:loc[1]])
+			rest, split = line[loc[1]:], true
+		}
+		if !split {
+			return line
+		}
+		parts = append(parts, strings.TrimSpace(rest))
+		parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+		return strings.Join(parts, "\n\n")
+	})
 }

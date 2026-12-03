@@ -1,0 +1,15 @@
+{{- $inColumn := and .Parent (eq .Parent.Name "pr-column") -}}
+{{- if $inColumn }}{{ "<!--pr-button-->" | safeHTML }}{{ end -}}
+<style>
+.pr-latest-posts { list-style: none; margin: 1.5rem 0; padding: 0; }
+.pr-latest-posts li { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; padding: .6rem 0; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); overflow-wrap: anywhere; }
+.pr-latest-posts time { font-size: .875em; opacity: .7; }
+</style>
+{{- $count := .Get "count" | default 5 | int -}}
+{{- $posts := where site.RegularPages "Section" "in" site.MainSections -}}
+<ul class="pr-latest-posts">
+{{- range first $count (sort $posts "Date" "desc") }}
+  <li><a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a>{{ if not .Date.IsZero }} <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date | time.Format ":date_medium" }}</time>{{ end }}</li>
+{{- end }}
+</ul>
+{{- if $inColumn }}{{ "<!--/pr-button-->" | safeHTML }}{{ end }}

@@ -36,28 +36,129 @@ type Fetcher interface {
 
 // HTTPFetcher downloads over HTTP(S) with a size cap. It refuses private
 // network addresses, so a crafted export can't make Pageroom probe the local
-// network.
-type HTTPFetcher struct{ Client *http.Client }
+// network. The check applies to the address being downloaded. A proxy from
+// the environment may be on this computer.
+type HTTPFetcher struct {
+	direct  *http.Client
+	proxied *http.Client
+	proxy   func(*http.Request) (*url.URL, error)
+	lookup  func(ctx context.Context, host string) ([]net.IPAddr, error)
+	// allowedHost is the one private host the user allowed, in lower case.
+	allowedHost string
+}
 
 var errPrivate = errors.New("refusing to download from a private network address")
 
-func NewHTTPFetcher() *HTTPFetcher {
-	dialer := &net.Dialer{
+// errUnresolved is a refusal too, but the host may not exist at all.
+var errUnresolved = fmt.Errorf("%w, and the name can't be looked up", errPrivate)
+
+// localHostTimeout keeps a slow DNS server from holding up the summary step.
+var localHostTimeout = 3 * time.Second
+
+// LocalHost is the host of the export's address when it is on this computer or
+// the local network, and "" otherwise. A lookup that takes too long counts as
+// no.
+func LocalHost(ctx context.Context, link string, lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) string {
+	u, err := url.Parse(link)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateIP(ip) {
+			return host
+		}
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, localHostTimeout)
+	defer cancel()
+	addrs, err := lookup(ctx, host)
+	if err != nil {
+		return ""
+	}
+	if slices.ContainsFunc(addrs, func(addr net.IPAddr) bool { return isPrivateIP(addr.IP) }) {
+		return host
+	}
+	return ""
+}
+
+func isPrivateIP(ip net.IP) bool {
+	return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+// NewHTTPFetcher downloads from the internet. A host that is allowed is
+// downloaded from even when it is on this computer or the local network.
+func NewHTTPFetcher(allowedHost string) *HTTPFetcher {
+	return newHTTPFetcher(http.ProxyFromEnvironment, net.DefaultResolver.LookupIPAddr, allowedHost)
+}
+
+func newHTTPFetcher(proxy func(*http.Request) (*url.URL, error), lookup func(ctx context.Context, host string) ([]net.IPAddr, error), allowedHost string) *HTTPFetcher {
+	allowedHost = strings.ToLower(allowedHost)
+	guarded := &net.Dialer{
 		Timeout: 15 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
 			if err != nil {
 				return err
 			}
-			ip := net.ParseIP(host)
-			if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+			if isPrivateIP(net.ParseIP(host)) {
 				return errPrivate
 			}
 			return nil
 		},
 	}
-	tr := &http.Transport{DialContext: dialer.DialContext, Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 15 * time.Second}
-	return &HTTPFetcher{Client: &http.Client{Transport: tr, Timeout: 2 * time.Minute}}
+	unguarded := &net.Dialer{Timeout: 15 * time.Second}
+	// The dial gets the host name, so the allowed host is picked out here and
+	// every other name, including one it redirects to, goes through the guard.
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(address); err == nil && allowedHost != "" && strings.ToLower(host) == allowedHost {
+			return unguarded.DialContext(ctx, network, address)
+		}
+		return guarded.DialContext(ctx, network, address)
+	}
+	f := &HTTPFetcher{proxy: proxy, lookup: lookup, allowedHost: allowedHost}
+	f.direct = &http.Client{
+		Transport: &http.Transport{DialContext: dial, TLSHandshakeTimeout: 15 * time.Second},
+		Timeout:   2 * time.Minute,
+	}
+	// A proxy does the connecting, so the dial goes to the proxy and the
+	// target is checked before the request and on every redirect.
+	f.proxied = &http.Client{
+		Transport: &http.Transport{Proxy: proxy, DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext, TLSHandshakeTimeout: 15 * time.Second},
+		Timeout:   2 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return f.checkTarget(req.Context(), req.URL.Hostname())
+		},
+	}
+	return f
+}
+
+// checkTarget refuses a host that is, or resolves to, a private address. A
+// name this computer can't resolve is refused too, because a company proxy
+// can reach internal names this computer doesn't know.
+func (f *HTTPFetcher) checkTarget(ctx context.Context, host string) error {
+	if f.allowedHost != "" && strings.ToLower(host) == f.allowedHost {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateIP(ip) {
+			return fmt.Errorf("%w: %s", errPrivate, host)
+		}
+		return nil
+	}
+	addrs, err := f.lookup(ctx, host)
+	if err != nil {
+		return fmt.Errorf("%w: %s", errUnresolved, host)
+	}
+	for _, addr := range addrs {
+		if isPrivateIP(addr.IP) {
+			return fmt.Errorf("%w: %s", errPrivate, host)
+		}
+	}
+	return nil
 }
 
 func (f *HTTPFetcher) Get(ctx context.Context, rawURL string) ([]byte, error) {
@@ -74,7 +175,16 @@ func (f *HTTPFetcher) Get(ctx context.Context, rawURL string) ([]byte, error) {
 	if req.URL.Host == googleFontsHost {
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
 	}
-	resp, err := f.Client.Do(req)
+	client := f.direct
+	if proxyURL, err := f.proxy(req); err != nil {
+		return nil, err
+	} else if proxyURL != nil {
+		if err := f.checkTarget(ctx, req.URL.Hostname()); err != nil {
+			return nil, err
+		}
+		client = f.proxied
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -103,17 +213,61 @@ type Options struct {
 	Progress func(done, total int, label string)
 }
 
+// Warning is something the import couldn't carry over as it was. Key names
+// the translated message, Page is the title of the page it is about and
+// Detail is the one value the message mentions, such as a host.
+type Warning struct {
+	Key    string `json:"key"`
+	Page   string `json:"page,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// refused warns once per host when a download was refused because the host is
+// on this computer or the local network, or because its name can't be looked up.
+func (r *Report) refused(rawURL string, err error) {
+	if !errors.Is(err, errPrivate) {
+		return
+	}
+	key := "privateAddress"
+	if errors.Is(err, errUnresolved) {
+		key = "unresolvableHost"
+	}
+	u, parseErr := url.Parse(rawURL)
+	if parseErr != nil {
+		return
+	}
+	host := u.Hostname()
+	for _, w := range r.Warnings {
+		if w.Key == key && w.Detail == host {
+			return
+		}
+	}
+	r.Warnings = append(r.Warnings, Warning{Key: key, Detail: host})
+}
+
+// failedHomePage reports why the old home page couldn't be read, which loses
+// the logo, fonts, header photo and which page is the home page.
+func (r *Report) failedHomePage(rawURL string, err error) {
+	if errors.Is(err, errPrivate) {
+		r.refused(rawURL, err)
+		return
+	}
+	if u, parseErr := url.Parse(rawURL); parseErr == nil {
+		r.Warnings = append(r.Warnings, Warning{Key: "homePageFetch", Detail: u.Hostname()})
+	}
+}
+
 type Report struct {
-	Posts        int      `json:"posts"`
-	Pages        int      `json:"pages"`
-	Drafts       int      `json:"drafts"`
-	Images       int      `json:"images"`
-	Files        int      `json:"files"`
-	MenuItems    int      `json:"menuItems"`
-	Comments     int      `json:"comments"`
-	FailedImages []string `json:"failedImages,omitempty"`
-	FailedFiles  []string `json:"failedFiles,omitempty"`
-	Warnings     []string `json:"warnings,omitempty"`
+	Posts        int       `json:"posts"`
+	Pages        int       `json:"pages"`
+	Drafts       int       `json:"drafts"`
+	Images       int       `json:"images"`
+	Files        int       `json:"files"`
+	MenuItems    int       `json:"menuItems"`
+	Comments     int       `json:"comments"`
+	FailedImages []string  `json:"failedImages,omitempty"`
+	FailedFiles  []string  `json:"failedFiles,omitempty"`
+	Warnings     []Warning `json:"warnings,omitempty"`
 	// headerPhotoSaved is set once the old header photo is next to the home
 	// page, which is when Studio is picked.
 	headerPhotoSaved bool
@@ -158,8 +312,11 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 
 	var homePage []byte
 	if opt.DownloadImages && base != nil {
-		if page, err := opt.Fetch.Get(ctx, e.Link); err == nil {
+		page, err := opt.Fetch.Get(ctx, e.Link)
+		if err == nil {
 			homePage = page
+		} else {
+			rep.failedHomePage(e.Link, err)
 		}
 	}
 	homeID := 0
@@ -170,6 +327,8 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 			photoURL = HeaderPhoto(homePage, base)
 		}
 	}
+
+	postsPage := findPostsPage(ctx, e, opt, homePage)
 
 	attachments := map[int]string{}
 	blocks := map[int]string{}
@@ -185,7 +344,7 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		case "wp_block":
 			blocks[it.ID] = it.Content
 		case "post", "page":
-			if it.Status == "trash" || it.Status == "auto-draft" || it.Status == "inherit" {
+			if it.Status == "trash" || it.Status == "auto-draft" || it.Status == "inherit" || it == postsPage {
 				continue
 			}
 			content = append(content, it)
@@ -217,7 +376,9 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		dir := path.Join(s.ContentDir, opt.PostsSection, slug)
 		if it.Type == "page" {
 			dir = path.Join(s.ContentDir, slug)
-			if parent := byID[it.Parent]; parent != nil && parent.Type == "page" && it.Parent != it.ID {
+			// A child of the posts page stays out of the posts section, or Hugo
+			// would list it as a post.
+			if parent := byID[it.Parent]; parent != nil && parent.Type == "page" && it.Parent != it.ID && parent != postsPage {
 				pp := place(parent)
 				dir = path.Join(path.Dir(pp.file), slug)
 			}
@@ -238,6 +399,10 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		_ = mkdirAll(filepath.Join(s.Root, filepath.FromSlash(rel)))
 		return p
 	}
+	if postsPage != nil {
+		sectionDir := path.Join(s.ContentDir, opt.PostsSection)
+		plans[postsPage.ID] = &planned{item: postsPage, file: sectionDir + "/_index.md", url: "/" + opt.PostsSection + "/", section: true}
+	}
 	for _, it := range content {
 		place(it)
 	}
@@ -245,6 +410,11 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 	for _, p := range order {
 		if old := oldPath(p.item.Link, base); old != "" && p.url != "/" {
 			pages[oldPathKey(old)] = pageLink{url: p.url, title: p.item.Title}
+		}
+	}
+	if postsPage != nil {
+		if old := oldPath(postsPage.Link, base); old != "" {
+			pages[oldPathKey(old)] = pageLink{url: plans[postsPage.ID].url, title: postsPage.Title}
 		}
 	}
 
@@ -269,13 +439,18 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		}
 	}
 
+	if postsPage != nil {
+		if err := writePostsPage(opt, postsPage, oldPath(postsPage.Link, base)); err != nil {
+			return rep, err
+		}
+	}
 	if len(rep.ContactForms) > 0 {
 		if err := opt.Site.AddContactForm(); err != nil {
 			return rep, err
 		}
 	}
 	if err := importMenus(e, plans, opt.Site, base, rep); err != nil {
-		rep.Warnings = append(rep.Warnings, "Menus couldn't be imported: "+err.Error())
+		rep.Warnings = append(rep.Warnings, Warning{Key: "menus", Detail: err.Error()})
 	}
 	if opt.NewSite && plans[homeID] == nil {
 		if err := writeTagline(ctx, opt, e.Description, photoURL, cache, rep); err != nil {
@@ -321,12 +496,77 @@ func Import(ctx context.Context, e *Export, opt Options) (*Report, error) {
 		}
 		if err != nil {
 			rep.FailedImages = append(rep.FailedImages, u)
+			rep.refused(u, err)
 		}
 	}
 	if opt.Progress != nil {
 		opt.Progress(len(order), len(order), "")
 	}
 	return rep, nil
+}
+
+var bodyClass = regexp.MustCompile(`(?is)<body[^>]*\sclass=["']([^"']*)["']`)
+
+// findPostsPage is the published page without content that the old site shows
+// as its list of posts, which only the page's own address can tell, since the
+// export doesn't say which page that is. It looks only when the home page is a
+// static page, because otherwise the home page is the list.
+func findPostsPage(ctx context.Context, e *Export, opt Options, homePage []byte) *Item {
+	homeID := homePageID(homePage)
+	if homeID == 0 {
+		return nil
+	}
+	for i := range e.Items {
+		it := &e.Items[i]
+		if it.Type != "page" || it.Status != "publish" || it.ID == homeID || strings.TrimSpace(it.Content) != "" {
+			continue
+		}
+		page, err := opt.Fetch.Get(ctx, it.Link)
+		if err != nil {
+			continue
+		}
+		if match := bodyClass.FindSubmatch(page); match != nil && slices.Contains(strings.Fields(string(match[1])), "blog") {
+			return it
+		}
+	}
+	return nil
+}
+
+// writePostsPage gives the posts section the old posts page's title and old
+// address.
+func writePostsPage(opt Options, it *Item, old string) error {
+	s := opt.Site
+	rel := path.Join(s.ContentDir, opt.PostsSection, "_index.md")
+	title := firstNonEmpty(it.Title, "Untitled")
+	keepOld := old != "" && old != "/"+opt.PostsSection+"/"
+	page, err := s.GetPage(rel)
+	if err == nil {
+		set := map[string]any{"title": title}
+		aliases := site.Aliases(page.Fields["aliases"])
+		if keepOld && !slices.Contains(aliases, any(old)) {
+			set["aliases"] = append(aliases, old)
+		}
+		_, err = s.SavePage(site.SaveRequest{Path: rel, Set: set})
+		return err
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	doc, _ := frontmatter.Parse(nil)
+	format := s.DefaultFormat()
+	_ = doc.Set("title", title, format)
+	if keepOld {
+		_ = doc.Set("aliases", []any{old}, format)
+	}
+	out, err := doc.Bytes()
+	if err != nil {
+		return err
+	}
+	full := filepath.Join(s.Root, filepath.FromSlash(rel))
+	if err := mkdirAll(filepath.Dir(full)); err != nil {
+		return err
+	}
+	return fsutil.CreateExclusive(full, bytes.NewReader(out))
 }
 
 var bodyPageID = regexp.MustCompile(`(?is)<body[^>]*\sclass=["'][^"']*?\bpage-id-(\d+)`)
@@ -351,6 +591,7 @@ func importHeaderPhoto(ctx context.Context, photoURL, dir string, opt Options, c
 	name, err := download(ctx, photoURL, dir, opt, cache)
 	if err != nil {
 		rep.FailedImages = append(rep.FailedImages, photoURL)
+		rep.refused(photoURL, err)
 		return ""
 	}
 	rep.Images++
@@ -459,6 +700,7 @@ func importLogo(ctx context.Context, page []byte, base *url.URL, opt Options, ca
 	name, err := download(ctx, logoURL, filepath.Join(s.Root, "static"), opt, cache)
 	if err != nil {
 		rep.FailedImages = append(rep.FailedImages, logoURL)
+		rep.refused(logoURL, err)
 		return nil
 	}
 	rep.Images++
@@ -489,6 +731,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 			name, err := downloadFile(ctx, u, dirAbs, opt, cache)
 			if err != nil {
 				rep.FailedFiles = append(rep.FailedFiles, u)
+				rep.refused(u, err)
 				continue
 			}
 			local[u] = name
@@ -502,6 +745,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 		name, err := download(ctx, u, dirAbs, opt, cache)
 		if err != nil {
 			rep.FailedImages = append(rep.FailedImages, u)
+			rep.refused(u, err)
 			continue
 		}
 		local[u] = name
@@ -513,7 +757,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"audio", "gist", "google-map", "pr-align", "pr-button", "pr-column", "pr-columns", "pr-hero", "pr-video"} {
+	for _, name := range []string{"audio", "gist", "google-map", "pr-align", "pr-button", "pr-column", "pr-columns", "pr-hero", "pr-latest-posts", "pr-video"} {
 		if strings.Contains(md, "{{< "+name+" ") {
 			if err := opt.Site.AddShortcode(name); err != nil {
 				return err
@@ -521,7 +765,7 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 		}
 	}
 	for _, host := range otherIframes(prepared) {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("“%s” shows something embedded from %s, which doesn't come over to the new site. Please check that page.", it.Title, host))
+		rep.Warnings = append(rep.Warnings, Warning{Key: "embed", Page: it.Title, Detail: host})
 	}
 	for _, m := range cf7SC.FindAllStringSubmatch(prepared, -1) {
 		if !slices.Contains(rep.ContactForms, it.Title) {
@@ -535,11 +779,17 @@ func writeItem(ctx context.Context, e *Export, p *planned, opt Options, base *ur
 			rep.ContactEmail = cf7Recipient(form)
 		}
 		if extra := cf7ExtraFields(form); len(extra) > 0 {
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("The contact form on “%s” asks only for a name, email and message. The WordPress form also asked for: %s.", it.Title, strings.Join(extra, ", ")))
+			rep.Warnings = append(rep.Warnings, Warning{Key: "contactFormFields", Page: it.Title, Detail: strings.Join(extra, ", ")})
 		}
 	}
 	for _, sc := range unknown {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("“%s” uses the WordPress plugin shortcode [%s], which doesn't work on the new site. Please check that page.", it.Title, sc))
+		rep.Warnings = append(rep.Warnings, Warning{Key: "pluginShortcode", Page: it.Title, Detail: sc})
+	}
+	for _, key := range simplifiedBlocks(it.Content) {
+		rep.Warnings = append(rep.Warnings, Warning{Key: key, Page: it.Title})
+	}
+	if it.builtWithElementor() {
+		rep.Warnings = append(rep.Warnings, Warning{Key: "elementor", Page: it.Title})
 	}
 
 	doc, _ := frontmatter.Parse(nil)
@@ -708,10 +958,11 @@ func oldPath(link string, base *url.URL) string {
 	return p
 }
 
-// importMenus recreates WordPress navigation menus as Hugo menus.
+// importMenus recreates WordPress navigation menus as Hugo menus. A block
+// theme has no menu items, so its navigation post becomes the main menu.
 func importMenus(e *Export, plans map[int]*planned, s *site.Site, base *url.URL, rep *Report) error {
 	type entry struct {
-		item  *Item
+		navEntry
 		menu  string
 		order int
 	}
@@ -721,62 +972,41 @@ func importMenus(e *Export, plans map[int]*planned, s *site.Site, base *url.URL,
 		if it.Type != "nav_menu_item" {
 			continue
 		}
+		id, _ := strconv.Atoi(it.Meta["_menu_item_object_id"])
+		nav := navEntry{
+			ID: "wp-" + strconv.Itoa(it.ID), Name: strings.TrimSpace(it.Title), Kind: it.Meta["_menu_item_type"],
+			Object: it.Meta["_menu_item_object"], ObjectID: id, URL: it.Meta["_menu_item_url"],
+		}
+		if p := it.Meta["_menu_item_menu_item_parent"]; p != "" && p != "0" {
+			nav.Parent = "wp-" + p
+		}
 		for _, t := range it.Terms {
 			if t.Domain == "nav_menu" {
-				entries = append(entries, entry{item: it, menu: t.Nicename, order: it.MenuOrder})
+				entries = append(entries, entry{navEntry: nav, menu: t.Nicename, order: it.MenuOrder})
 			}
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].order < entries[j].order })
+	if len(entries) == 0 {
+		for _, nav := range e.navigation() {
+			entries = append(entries, entry{navEntry: nav, menu: "main"})
 		}
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].order < entries[j].order })
 	first := entries[0].menu
 	menus := map[string][]site.MenuItem{}
 	var names []string
+	left := map[string]bool{}
 	for _, en := range entries {
-		it := en.item
-		mi := site.MenuItem{ID: "wp-" + strconv.Itoa(it.ID), Name: strings.TrimSpace(it.Title), Source: "config"}
-		if p := it.Meta["_menu_item_menu_item_parent"]; p != "" && p != "0" {
-			mi.Parent = "wp-" + p
-		}
-		switch it.Meta["_menu_item_type"] {
-		case "post_type":
-			id, _ := strconv.Atoi(it.Meta["_menu_item_object_id"])
-			p := plans[id]
-			if p == nil {
-				continue
-			}
-			mi.PageRef = strings.TrimSuffix(p.url, "/")
-			if mi.PageRef == "" {
-				mi.PageRef = "/"
-			}
-			if mi.Name == "" {
-				mi.Name = p.item.Title
-			}
-		case "custom":
-			mi.URL = it.Meta["_menu_item_url"]
-			if base != nil {
-				if u, err := url.Parse(mi.URL); err == nil && strings.TrimPrefix(u.Hostname(), "www.") == strings.TrimPrefix(base.Hostname(), "www.") {
-					mi.URL = firstNonEmpty(u.Path, "/")
-				}
-			}
-		case "taxonomy":
-			id, _ := strconv.Atoi(it.Meta["_menu_item_object_id"])
-			term, ok := e.Terms[id]
-			taxonomy := map[string]string{"category": "categories", "post_tag": "tags"}[term.Domain]
-			if !ok || taxonomy == "" || term.Domain != it.Meta["_menu_item_object"] || term.Nicename == "uncategorized" {
-				continue
-			}
-			mi.PageRef = "/" + taxonomy + "/" + term.Name
-			if mi.Name == "" {
-				mi.Name = term.Name
-			}
-		default:
+		mi, ok := menuItem(e, plans, base, en.navEntry)
+		if !ok {
+			left[en.ID] = true
 			continue
 		}
-		if mi.Name == "" {
-			continue
+		if left[mi.Parent] {
+			mi.Parent = ""
 		}
 		name := en.menu
 		if name == first {
@@ -797,6 +1027,45 @@ func importMenus(e *Export, plans map[int]*planned, s *site.Site, base *url.URL,
 		}
 	}
 	return nil
+}
+
+// menuItem points a menu entry at its page or link, or says it can't.
+func menuItem(e *Export, plans map[int]*planned, base *url.URL, en navEntry) (site.MenuItem, bool) {
+	mi := site.MenuItem{ID: en.ID, Name: en.Name, Parent: en.Parent, Source: "config"}
+	switch en.Kind {
+	case "post_type":
+		p := plans[en.ObjectID]
+		if p == nil {
+			return mi, false
+		}
+		mi.PageRef = strings.TrimSuffix(p.url, "/")
+		if mi.PageRef == "" {
+			mi.PageRef = "/"
+		}
+		if mi.Name == "" {
+			mi.Name = p.item.Title
+		}
+	case "custom":
+		mi.URL = en.URL
+		if base != nil {
+			if u, err := url.Parse(mi.URL); err == nil && strings.TrimPrefix(u.Hostname(), "www.") == strings.TrimPrefix(base.Hostname(), "www.") {
+				mi.URL = firstNonEmpty(u.Path, "/")
+			}
+		}
+	case "taxonomy":
+		term, ok := e.Terms[en.ObjectID]
+		taxonomy := map[string]string{"category": "categories", "post_tag": "tags"}[term.Domain]
+		if !ok || taxonomy == "" || term.Domain != en.Object || term.Nicename == "uncategorized" {
+			return mi, false
+		}
+		mi.PageRef = "/" + taxonomy + "/" + term.Name
+		if mi.Name == "" {
+			mi.Name = term.Name
+		}
+	default:
+		return mi, false
+	}
+	return mi, mi.Name != ""
 }
 
 func firstNonEmpty(v ...string) string {

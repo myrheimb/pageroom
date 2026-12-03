@@ -114,8 +114,9 @@ export interface GalleryTheme { name: string; title: string; description?: strin
 export interface PreviewState { url: string; running: boolean; errors?: string[]; note?: string }
 export interface AuthStatus { host: string; signedIn: boolean; kind?: string; username?: string; expires?: string }
 export interface WPSkippedKind { type: string; count: number }
-export interface WPSummary { title: string; link: string; posts: number; pages: number; drafts: number; images: number; comments: number; menuItems: number; skipped: WPSkippedKind[] }
-export interface WPReport { posts: number; pages: number; drafts: number; images: number; files: number; menuItems: number; comments: number; failedImages?: string[]; failedFiles?: string[]; warnings?: string[] }
+export interface WPSummary { title: string; link: string; posts: number; pages: number; drafts: number; images: number; comments: number; menuItems: number; elementorPages: number; localHost?: string; skipped: WPSkippedKind[] }
+export interface WPWarning { key: string; page?: string; detail?: string }
+export interface WPReport { posts: number; pages: number; drafts: number; images: number; files: number; menuItems: number; comments: number; failedImages?: string[]; failedFiles?: string[]; warnings?: WPWarning[] }
 export interface DeviceCode { userCode: string; verificationUri: string; expiresIn: number; interval: number }
 
 
@@ -200,8 +201,8 @@ export const api = {
 
   pickWordPressFile: () => call<string>(g.PickWordPressFile()),
   peekWordPress: (path: string) => call<WPSummary>(g.PeekWordPress(path)),
-  importWordPress: (path: string, images: boolean) => call<WPReport>(g.ImportWordPress(path, images)),
-  createSiteFromWordPress: (path: string, images: boolean) => call<{ site: SiteState; report: WPReport }>(g.CreateSiteFromWordPress(path, images)),
+  importWordPress: (path: string, images: boolean, allowLocalHost: boolean) => call<WPReport>(g.ImportWordPress(path, images, allowLocalHost)),
+  createSiteFromWordPress: (path: string, images: boolean, allowLocalHost: boolean) => call<{ site: SiteState; report: WPReport }>(g.CreateSiteFromWordPress(path, images, allowLocalHost)),
 
   confirmClose: () => call<void>(g.ConfirmClose()),
 

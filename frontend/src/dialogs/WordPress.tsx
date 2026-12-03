@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileUp, Image, MessageSquareOff } from "lucide-react";
-import { api, on, type AppError, type SiteState, type WPReport, type WPSummary } from "../api";
+import { api, on, type AppError, type SiteState, type WPReport, type WPSummary, type WPWarning } from "../api";
 import { Banner, Dialog } from "../ui";
 import { t } from "../i18n";
 
@@ -18,6 +18,7 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
 }) {
   const [step, setStep] = useState<Step>({ kind: "intro" });
   const [images, setImages] = useState(true);
+  const [allowLocal, setAllowLocal] = useState(false);
   const [err, setErr] = useState<AppError | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
   useEffect(() => on("wp:progress", setProgress), []);
@@ -27,6 +28,7 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
     try {
       const path = await api.pickWordPressFile();
       if (!path) return;
+      setAllowLocal(false);
       setStep({ kind: "summary", path, summary: await api.peekWordPress(path) });
     } catch (e) { setErr(e as AppError); }
   };
@@ -35,10 +37,10 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
     setStep({ kind: "working" });
     try {
       if (mode === "new") {
-        const r = await api.createSiteFromWordPress(path, images);
+        const r = await api.createSiteFromWordPress(path, images, allowLocal);
         onSite?.(r.site, r.report);
       } else {
-        const r = await api.importWordPress(path, images);
+        const r = await api.importWordPress(path, images, allowLocal);
         onImported?.(r);
         setStep({ kind: "done", report: r });
       }
@@ -84,7 +86,14 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
           <input type="checkbox" checked={images} onChange={(e) => setImages(e.target.checked)} />
           <span><Image size={13} /> {t.wordpress.downloadImages} <span className="dim">{t.wordpress.mustBeOnline}</span></span>
         </label>
+        {images && s.localHost && (
+          <label className="row" style={{ cursor: "pointer", marginBottom: 12 }}>
+            <input type="checkbox" checked={allowLocal} onChange={(e) => setAllowLocal(e.target.checked)} />
+            <span>{t.wordpress.allowLocalHost(s.localHost)} <span className="dim">{t.wordpress.localHostHint}</span></span>
+          </label>
+        )}
         <ul className="muted small" style={{ paddingLeft: 18, lineHeight: 1.7, margin: 0 }}>
+          {s.elementorPages > 0 && <li>{t.wordpress.elementorPages(s.elementorPages)}</li>}
           {s.drafts > 0 && <li>{t.wordpress.drafts(s.drafts)}</li>}
           <li>{t.wordpress.oldAddresses}</li>
           <li>{t.wordpress.nothingLive}</li>
@@ -117,6 +126,11 @@ export function WordPressImport({ mode, onClose, onSite, onImported }: {
   );
 }
 
+function warningText(w: WPWarning) {
+  const message = (t.wordpress.warnings as Record<string, ((page: string, detail: string) => string) | undefined>)[w.key];
+  return message ? message(w.page ?? "", w.detail ?? "") : t.wordpress.unknownWarning(w.key);
+}
+
 export function ImportReport({ report: r, onClose }: { report: WPReport; onClose: () => void }) {
   return (
     <Dialog open onClose={onClose} title={t.wordpress.reportTitle} actions={<button className="btn primary" onClick={onClose}>{t.wordpress.startExploring}</button>}>
@@ -129,7 +143,7 @@ export function ImportReport({ report: r, onClose }: { report: WPReport; onClose
       {(r.warnings?.length ?? 0) > 0 && (
         <Banner kind="warn" title={t.wordpress.attention}>
           <ul className="small" style={{ paddingLeft: 16, margin: "4px 0 0" }}>
-            {r.warnings!.slice(0, 8).map((w, i) => <li key={i}>{w}</li>)}
+            {r.warnings!.slice(0, 8).map((w, i) => <li key={i}>{warningText(w)}</li>)}
             {r.warnings!.length > 8 && <li>{t.wordpress.andMore(r.warnings!.length - 8)}</li>}
           </ul>
         </Banner>

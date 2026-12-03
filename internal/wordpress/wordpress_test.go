@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -113,9 +114,19 @@ func TestImport(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "content/posts/our-new-sourdough/loaf.jpg")); err != nil {
 		t.Error("image not downloaded into the post's folder")
 	}
-	if len(rep.Warnings) != 3 || !strings.Contains(rep.Warnings[0], "your-phone") || !strings.Contains(rep.Warnings[1], "forms.example.com") ||
-		!strings.Contains(rep.Warnings[2], "“About”") {
-		t.Errorf("warnings %v", rep.Warnings)
+	if len(rep.Warnings) != 5 {
+		t.Errorf("warnings %+v", rep.Warnings)
+	}
+	for _, want := range []Warning{
+		{Key: "homePageFetch", Detail: "hannahsbakery.example"},
+		{Key: "contactFormFields", Page: "Our new sourdough", Detail: "your-phone"},
+		{Key: "embed", Page: "Baking day", Detail: "forms.example.com"},
+		{Key: "cover", Page: "Baking day"},
+		{Key: "contactFormFields", Page: "About", Detail: "your-phone"},
+	} {
+		if !slices.Contains(rep.Warnings, want) {
+			t.Errorf("missing %+v in %+v", want, rep.Warnings)
+		}
 	}
 	if !slices.Equal(rep.ContactForms, []string{"Our new sourdough", "About"}) || rep.ContactEmail != "hannah@hannahsbakery.example" {
 		t.Errorf("contact forms %v, email %q", rep.ContactForms, rep.ContactEmail)
@@ -837,5 +848,388 @@ func TestReplaceOutsideCodeKeepsIndentedCode(t *testing.T) {
 	want := "Text\n\n    https://example.com/a\n\n- item\n\nX\n\nX\n"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func loadFile(t *testing.T, name string) *Export {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	e, err := Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func importWarnings(t *testing.T, name string) []Warning {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Import(context.Background(), loadFile(t, name), Options{Site: s, NewSite: true, Fetch: &fakeFetcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep.Warnings
+}
+
+func TestImportWarnsAboutSimplifiedContent(t *testing.T) {
+	warnings := importWarnings(t, "export-block-theme.xml")
+	for _, want := range []Warning{
+		{Key: "gallery", Page: "Cinnamon bun season is here"},
+		{Key: "pullquote", Page: "Meet our new pastry chef"},
+		{Key: "cover", Page: "Home"},
+		{Key: "cover", Page: "Coffee and cake Fridays"},
+	} {
+		if !slices.Contains(warnings, want) {
+			t.Errorf("missing %+v in %+v", want, warnings)
+		}
+	}
+	if len(warnings) != 4 {
+		t.Errorf("warnings %+v", warnings)
+	}
+	for _, w := range warnings {
+		if w.Key == "elementor" {
+			t.Errorf("block theme export has no Elementor pages: %+v", w)
+		}
+	}
+}
+
+func TestImportWarnsAboutElementorPages(t *testing.T) {
+	warnings := importWarnings(t, "export-elementor.xml")
+	var pages []string
+	for _, w := range warnings {
+		if w.Key == "elementor" {
+			pages = append(pages, w.Page)
+		}
+	}
+	slices.Sort(pages)
+	if !slices.Equal(pages, []string{"About", "Home", "Our bread"}) {
+		t.Errorf("elementor warnings %v in %+v", pages, warnings)
+	}
+}
+
+func TestSummarizeCountsElementorPages(t *testing.T) {
+	if got := loadFile(t, "export-elementor.xml").Summarize().ElementorPages; got != 3 {
+		t.Errorf("elementor pages %d, want 3", got)
+	}
+	if got := loadFile(t, "export-block-theme.xml").Summarize().ElementorPages; got != 0 {
+		t.Errorf("elementor pages %d, want 0", got)
+	}
+}
+
+func TestImportWarnsAboutPluginShortcodes(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Shop", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Export{Title: "Shop", Items: []Item{{ID: 1, Title: "Order", Type: "page", Status: "publish", Slug: "order", Content: "<p>[bakery-orders limit=3]</p><p>[bakery_orders]</p>"}}}
+	rep, err := Import(context.Background(), e, Options{Site: s, Fetch: &fakeFetcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Warning{
+		{Key: "pluginShortcode", Page: "Order", Detail: "bakery-orders"},
+		{Key: "pluginShortcode", Page: "Order", Detail: "bakery_orders"},
+	}
+	if !slices.Equal(rep.Warnings, want) {
+		t.Errorf("warnings %+v, want %+v", rep.Warnings, want)
+	}
+}
+
+func TestImportBlockThemeMenu(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := Import(context.Background(), loadFile(t, "export-block-theme.xml"), Options{Site: s, NewSite: true, Fetch: &fakeFetcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.MenuItems != 5 {
+		t.Errorf("menu items %d, want 5", rep.MenuItems)
+	}
+
+	_ = s.Reload()
+	menus, _ := s.Menus()
+	var main *site.Menu
+	for index := range menus {
+		if menus[index].Name == "main" {
+			main = &menus[index]
+		}
+	}
+	if main == nil {
+		t.Fatalf("menus %+v", menus)
+	}
+	type entry struct{ name, target, parent string }
+	var got []entry
+	for _, item := range main.Items {
+		got = append(got, entry{item.Name, firstNonEmpty(item.PageRef, item.URL), item.Parent})
+	}
+	want := []entry{
+		{"Journal", "/journal", ""},
+		{"About", "/about", ""},
+		{"Our team", "/about/team", "About"},
+		{"Visit us", "/visit", ""},
+		{"Instagram", "https://www.instagram.com/", ""},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("menu %+v, want %+v", got, want)
+	}
+}
+
+func TestPageListBecomesOneEntryPerTopLevelPage(t *testing.T) {
+	e := &Export{Items: []Item{
+		{ID: 1, Type: "wp_navigation", Status: "publish", Content: "<!-- wp:page-list /-->"},
+		{ID: 2, Type: "page", Status: "publish", Title: "Visit"},
+		{ID: 3, Type: "page", Status: "publish", Title: "About", MenuOrder: -1},
+		{ID: 4, Type: "page", Status: "publish", Title: "Team", Parent: 3},
+		{ID: 5, Type: "page", Status: "draft", Title: "Secret"},
+	}}
+	var got []int
+	for _, entry := range e.navigation() {
+		got = append(got, entry.ObjectID)
+	}
+	if !slices.Equal(got, []int{3, 2}) {
+		t.Errorf("page list entries %v, want [3 2]", got)
+	}
+}
+
+func TestSummarizeCountsBlockThemeMenu(t *testing.T) {
+	if got := loadFile(t, "export-block-theme.xml").Summarize().MenuItems; got != 5 {
+		t.Errorf("menu items %d, want 5", got)
+	}
+}
+
+func TestImportKeepsThePostsPage(t *testing.T) {
+	files := map[string]string{
+		"http://hannahsbakery.test":          `<html><body class="home page-template page-id-21"></body></html>`,
+		"http://hannahsbakery.test/journal/": `<html><body class="page-template blog page-id-20"></body></html>`,
+	}
+	const removeIndex = "remove"
+	tests := []struct {
+		name      string
+		section   string
+		index     string
+		downloads bool
+		posts     bool
+		aliases   []any
+		teamFile  string
+	}{
+		{name: "home page fetched", section: "posts", downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "section has no index file", section: "posts", index: removeIndex, downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "downloads off", section: "posts", downloads: false, posts: false},
+		{name: "existing TOML aliases kept", section: "posts", index: "+++\ntitle = 'Blog'\naliases = ['/blog/']\n+++\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "existing YAML aliases kept", section: "posts", index: "---\ntitle: Blog\naliases:\n  - /blog/\n---\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "existing single alias kept", section: "posts", index: "+++\ntitle = 'Blog'\naliases = '/blog/'\n+++\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "existing JSON aliases kept", section: "posts", index: "{\"title\": \"Blog\", \"aliases\": [\"/blog/\"]}\n", downloads: true, posts: true, aliases: []any{"/blog/", "/journal/"}},
+		{name: "empty YAML aliases", section: "posts", index: "---\ntitle: Blog\naliases:\n---\n", downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "old address already an alias", section: "posts", index: "+++\ntitle = 'Blog'\naliases = ['/journal/']\n+++\n", downloads: true, posts: true, aliases: []any{"/journal/"}},
+		{name: "old address is the section's", section: "journal", index: "+++\ntitle = 'Blog'\n+++\n", downloads: true, posts: true},
+		{name: "child of the posts page", section: "posts", downloads: true, posts: true, aliases: []any{"/journal/"}, teamFile: "content/team/index.md"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "site")
+			if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+				t.Fatal(err)
+			}
+			index := filepath.Join(root, "content", test.section, "_index.md")
+			switch test.index {
+			case "":
+			case removeIndex:
+				if err := os.Remove(index); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.MkdirAll(filepath.Dir(index), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(index, []byte(test.index), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := site.Open(root, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			export := loadFile(t, "export-block-theme.xml")
+			if test.teamFile != "" {
+				team := slices.IndexFunc(export.Items, func(item Item) bool { return item.Title == "Our team" })
+				export.Items[team].Parent = 20
+			}
+
+			rep, err := Import(context.Background(), export, Options{Site: s, PostsSection: test.section, DownloadImages: test.downloads, NewSite: true, Fetch: homepageFetcher{files}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if test.teamFile != "" {
+				if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(test.teamFile))); err != nil {
+					t.Errorf("child of the posts page not at %s: %v", test.teamFile, err)
+				}
+			}
+
+			_, journalErr := os.Stat(filepath.Join(root, "content", "journal", "index.md"))
+			if got := journalErr == nil; got == test.posts {
+				t.Errorf("content/journal/index.md exists %v, want %v", got, !test.posts)
+			}
+			if wantPages := map[bool]int{true: 5, false: 6}[test.posts]; rep.Pages != wantPages {
+				t.Errorf("pages %d, want %d", rep.Pages, wantPages)
+			}
+			page, err := s.GetPage(path.Join("content", test.section, "_index.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := page.Fields["title"], map[bool]string{true: "Journal", false: "Blog"}[test.posts]; got != want {
+				t.Errorf("posts list title %v, want %s", got, want)
+			}
+			gotAliases, hasAliases := page.Fields["aliases"]
+			if test.aliases == nil && hasAliases {
+				t.Errorf("posts list has aliases %#v, want no aliases key", gotAliases)
+			}
+			if test.aliases != nil && !reflect.DeepEqual(gotAliases, test.aliases) {
+				t.Errorf("posts list aliases %#v, want %#v", gotAliases, test.aliases)
+			}
+
+			if err := s.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			menus, err := s.Menus()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mainMenu := slices.IndexFunc(menus, func(menu site.Menu) bool { return menu.Name == "main" })
+			if mainMenu < 0 {
+				t.Fatalf("no main menu in %+v", menus)
+			}
+			want := map[bool]string{true: "/" + test.section, false: "/journal"}[test.posts]
+			if got := menus[mainMenu].Items[0]; got.Name != "Journal" || got.PageRef != want {
+				t.Errorf("first menu entry %+v, want Journal at %s", got, want)
+			}
+		})
+	}
+}
+
+func TestImportMapsLatestPostsBlock(t *testing.T) {
+	files := map[string]string{"http://hannahsbakery.test": `<html><body class="home page-template page-id-21"></body></html>`}
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Import(context.Background(), loadFile(t, "export-block-theme.xml"), Options{Site: s, DownloadImages: true, NewSite: true, Fetch: homepageFetcher{files}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := os.ReadFile(filepath.Join(root, "content", "_index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(home), "## From the journal\n\n{{< pr-latest-posts count=\"3\" >}}\n") {
+		t.Errorf("home page:\n%s", home)
+	}
+	if _, err := os.Stat(filepath.Join(root, "layouts", "shortcodes", "pr-latest-posts.html")); err != nil {
+		t.Errorf("the shortcode template is missing: %v", err)
+	}
+	if strings.Contains(string(home), "wp:latest-posts") {
+		t.Errorf("block comment left in the home page:\n%s", home)
+	}
+}
+
+func TestLatestPostsBlock(t *testing.T) {
+	tests := []struct {
+		name  string
+		block string
+		want  string
+	}{
+		{"no attributes", `<!-- wp:latest-posts /-->`, "5"},
+		{"a count", `<!-- wp:latest-posts {"postsToShow":3} /-->`, "3"},
+		{"nested style and a count", `<!-- wp:latest-posts {"postsToShow":4,"displayPostDate":true,"style":{"spacing":{"margin":{"top":"var:preset|spacing|40"}},"typography":{"fontSize":"1.2rem"}}} /-->`, "4"},
+		{"nested style and no count", `<!-- wp:latest-posts {"style":{"spacing":{"padding":{"left":"1rem"}}},"className":"is-style-default"} /-->`, "5"},
+		{"a count over what the editor accepts", `<!-- wp:latest-posts {"postsToShow":2500} /-->`, "999"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			md, _, err := toMarkdown(prepare("<p>Before.</p>\n"+test.block+"\n<p>After.</p>", nil, nil), "", nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "Before.\n\n{{< pr-latest-posts count=\"" + test.want + "\" >}}\n\nAfter.\n"; md != want {
+				t.Errorf("markdown %q, want %q", md, want)
+			}
+		})
+	}
+}
+
+func TestImportPutsAnImageInAParagraphOnItsOwnLine(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "site")
+	if err := starter.CreateEmpty(root, "Hannah's Bakery", "0.168.0"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := site.Open(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Import(context.Background(), loadFile(t, "export-elementor.xml"), Options{Site: s, NewSite: true, Fetch: &fakeFetcher{}}); err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.ReadFile(filepath.Join(root, "content/home/index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[Our story](/about/) The best sourdough in the city. I cycle across town every Saturday for it.\n\n" +
+		"![](http://hannahs-elementor.test/wp-content/plugins/elementor/assets/images/placeholder.png)\n\n" +
+		"Ola N. Regular since 2010\n"
+	if !strings.Contains(string(home), want) {
+		t.Errorf("image not on its own line:\n%s", home)
+	}
+}
+
+func TestImagesOnTheirOwnLine(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"image alone":       {"![a](b.jpg)", "![a](b.jpg)"},
+		"between text":      {"one ![a](b.jpg) two", "one\n\n![a](b.jpg)\n\ntwo"},
+		"after text":        {"one ![a](b.jpg)", "one\n\n![a](b.jpg)"},
+		"two images":        {"![a](b.jpg) ![c](d.jpg)", "![a](b.jpg)\n\n![c](d.jpg)"},
+		"parentheses":       {"one ![a](b_(1).jpg) two", "one\n\n![a](b_(1).jpg)\n\ntwo"},
+		"angle brackets":    {"one ![a](<b c.jpg>) two", "one\n\n![a](<b c.jpg>)\n\ntwo"},
+		"title":             {`one ![a](b.jpg "t") two`, "one\n\n![a](b.jpg \"t\")\n\ntwo"},
+		"linked image":      {"one [![a](b.jpg)](/c/) two", "one [![a](b.jpg)](/c/) two"},
+		"list item":         {"- one ![a](b.jpg)", "- one ![a](b.jpg)"},
+		"quote":             {"> one ![a](b.jpg)", "> one ![a](b.jpg)"},
+		"heading":           {"# one ![a](b.jpg)", "# one ![a](b.jpg)"},
+		"fenced code":       {"```\none ![a](b.jpg)\n```", "```\none ![a](b.jpg)\n```"},
+		"after a paragraph": {"x\n\none ![a](b.jpg)", "x\n\none\n\n![a](b.jpg)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := imagesOnTheirOwnLine(tc.in); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

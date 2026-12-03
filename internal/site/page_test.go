@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -263,5 +264,30 @@ Body
 `
 	if string(saved) != want {
 		t.Errorf("got:\n%s\nwant:\n%s", saved, want)
+	}
+}
+
+func TestMoveKeepsASingleStringAlias(t *testing.T) {
+	s := fixture(t)
+	full := filepath.Join(s.Root, "content", "posts", "hello", "index.md")
+	if err := os.WriteFile(full, []byte("---\ntitle: Hello world\naliases: /old-hello/\n---\nBody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	section, err := s.CreateSection("content", "News")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newPath, err := s.MovePage("content/posts/hello/index.md", section)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := s.GetPage(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := page.Fields["aliases"], []any{"/old-hello/", "/posts/hello/"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("aliases %#v, want %#v", got, want)
 	}
 }

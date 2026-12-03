@@ -199,12 +199,13 @@ func (a *App) AddPageBlock(kind string) error {
 }
 
 var pageBlockShortcodes = map[string][]string{
-	"align":   {"pr-align"},
-	"button":  {"pr-button"},
-	"cards":   {"pr-cards", "pr-card"},
-	"columns": {"pr-button", "pr-column", "pr-columns"},
-	"hero":    {"pr-hero"},
-	"video":   {"pr-video"},
+	"align":       {"pr-align"},
+	"button":      {"pr-button"},
+	"cards":       {"pr-cards", "pr-card"},
+	"columns":     {"pr-button", "pr-column", "pr-columns"},
+	"hero":        {"pr-hero"},
+	"latestPosts": {"pr-latest-posts"},
+	"video":       {"pr-video"},
 }
 
 type ThemeInfo struct {

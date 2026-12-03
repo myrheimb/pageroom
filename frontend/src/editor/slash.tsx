@@ -3,7 +3,7 @@ import Suggestion, { type SuggestionProps } from "@tiptap/suggestion";
 import { ReactRenderer } from "@tiptap/react";
 import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import {
-  CheckSquare, Code, Heading1, Heading2, Heading3, Image, List, ListOrdered, Mail, Minus, Puzzle, Quote, Scissors, Table, Type, SquarePlay, MousePointerClick, PanelTop, Columns2, Columns3,
+  CheckSquare, Code, Heading1, Heading2, Heading3, Image, List, ListOrdered, Mail, Minus, Puzzle, Quote, Scissors, Table, Type, SquarePlay, MousePointerClick, PanelTop, Columns2, Columns3, Newspaper,
 } from "lucide-react";
 import { t } from "../i18n";
 
@@ -23,7 +23,7 @@ export interface SlashHooks {
   pickImage: () => Promise<{ ref: string; alt?: string } | null>;
   prompt: (title: string, label: string, placeholder?: string) => Promise<string | null>;
   addContactForm: () => Promise<boolean>;
-  addPageBlock: (kind: "align" | "button" | "cards" | "columns" | "hero" | "video") => Promise<boolean>;
+  addPageBlock: (kind: "align" | "button" | "cards" | "columns" | "hero" | "latestPosts" | "video") => Promise<boolean>;
 }
 
 export function slashItems(h: SlashHooks): SlashItem[] {
@@ -31,7 +31,7 @@ export function slashItems(h: SlashHooks): SlashItem[] {
     e.chain().focus().deleteRange(r).run();
     fn(e);
   };
-  const placePageBlock = async (e: Editor, kind: "button" | "cards" | "columns" | "hero" | "video", content: () => object) => {
+  const placePageBlock = async (e: Editor, kind: "button" | "cards" | "columns" | "hero" | "latestPosts" | "video", content: () => object) => {
     if (!(await h.addPageBlock(kind))) return;
     const { $from } = e.state.selection;
     const pageBlockDepths: number[] = [];
@@ -47,7 +47,7 @@ export function slashItems(h: SlashHooks): SlashItem[] {
     } else if (pageBlockDepths.length > 0) chain.insertContentAt($from.after(pageBlockDepths[0]), content()).run();
     else chain.insertContent(content()).run();
   };
-  const pageBlock = (kind: "button" | "cards" | "columns" | "hero", content: () => object) => async (e: Editor, r: Range) => {
+  const pageBlock = (kind: "button" | "cards" | "columns" | "hero" | "latestPosts", content: () => object) => async (e: Editor, r: Range) => {
     e.chain().focus().deleteRange(r).run();
     await placePageBlock(e, kind, content);
   };
@@ -76,6 +76,10 @@ export function slashItems(h: SlashHooks): SlashItem[] {
     {
       group: t.slash.sections, title: t.slash.button, description: t.slash.buttonHint, keywords: ["cta", "link"], icon: <MousePointerClick size={16} />,
       run: pageBlock("button", () => ({ type: "prButton", content: [{ type: "text", text: t.slash.buttonTextPlaceholder }] })),
+    },
+    {
+      group: t.slash.sections, title: t.slash.latestPosts, description: t.slash.latestPostsHint, keywords: ["blog", "news", "recent"], icon: <Newspaper size={16} />,
+      run: pageBlock("latestPosts", () => ({ type: "prLatestPosts", attrs: { count: "5" } })),
     },
     {
       group: t.slash.media, title: t.slash.image, description: t.slash.imageHint, keywords: ["photo", "picture", "img"], icon: <Image size={16} />,

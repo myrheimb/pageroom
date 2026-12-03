@@ -139,10 +139,10 @@ export function CreateSite(title: string): $CancellablePromise<$models.SiteState
 
 /**
  * CreateSiteFromWordPress makes a new site with the starter theme and the
- * export's content, in one step.
+ * export's content, in one step. allowLocalHost works as in ImportWordPress.
  */
-export function CreateSiteFromWordPress(path: string, downloadImages: boolean): $CancellablePromise<$models.WordPressSiteResult | null> {
-    return $Call.ByID(1295282349, path, downloadImages);
+export function CreateSiteFromWordPress(path: string, downloadImages: boolean, allowLocalHost: boolean): $CancellablePromise<$models.WordPressSiteResult | null> {
+    return $Call.ByID(1295282349, path, downloadImages, allowLocalHost);
 }
 
 export function DefaultPublishMessage(): $CancellablePromise<string> {
@@ -261,10 +261,12 @@ export function ImportMediaData(name: string, dataBase64: string, page: string):
 
 /**
  * ImportWordPress imports an export into the open site. The imported pages
- * show up as unpublished changes to review before publishing.
+ * show up as unpublished changes to review before publishing. With
+ * allowLocalHost, downloads from the export's own host are allowed even when it
+ * is on this computer or the local network.
  */
-export function ImportWordPress(path: string, downloadImages: boolean): $CancellablePromise<wordpress$0.Report | null> {
-    return $Call.ByID(2911523083, path, downloadImages);
+export function ImportWordPress(path: string, downloadImages: boolean, allowLocalHost: boolean): $CancellablePromise<wordpress$0.Report | null> {
+    return $Call.ByID(2911523083, path, downloadImages, allowLocalHost);
 }
 
 export function Languages(): $CancellablePromise<site$0.LanguageSettings> {

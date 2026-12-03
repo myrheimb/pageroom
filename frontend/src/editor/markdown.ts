@@ -153,8 +153,11 @@ const PR_ATTRIBUTES: Record<string, string[]> = {
   "pr-columns": ["layout", "valign"],
   "pr-column": [],
   "pr-button": ["link", "align"],
+  "pr-latest-posts": ["count"],
   "pr-video": ["id", "vimeo", "src"],
 };
+
+const BLOCKS_WITHOUT_CLOSING_TAG = ["pr-latest-posts", "pr-video"];
 
 interface PrToken {
   start: number;
@@ -229,6 +232,11 @@ function renderColumn(inner: string): string | null {
 
 function renderPrBlock(raw: string): string | null {
   const toks = prTokens(raw);
+  if (toks.length === 1 && toks[0].name === "pr-latest-posts") {
+    const attrs = parsePrAttributes(toks[0].raw, "pr-latest-posts");
+    if (!attrs || (attrs.count !== undefined && !/^[1-9]\d{0,2}$/.test(attrs.count))) return null;
+    return `<div data-pr="latest-posts"${attrs.count ? ` data-count="${attrs.count}"` : ""}></div>`;
+  }
   if (toks.length === 1 && toks[0].name === "pr-video") {
     const attrs = parsePrAttributes(toks[0].raw, "pr-video");
     const entries = Object.entries(attrs ?? {});
@@ -309,7 +317,7 @@ export function extractPrBlocks(src: string): { text: string; blocks: string[] }
   let i = 0;
   while (i < toks.length) {
     const tok = toks[i];
-    const hasNoClosingTag = tok.name === "pr-video";
+    const hasNoClosingTag = BLOCKS_WITHOUT_CLOSING_TAG.includes(tok.name);
     const close = tok.closing || tok.selfClosing ? -1 : hasNoClosingTag ? i : prMatchingClose(toks, i);
     if (close < 0) {
       i++;
@@ -395,7 +403,7 @@ function prBlockMarkdown(el: HTMLElement, content: string): string {
   const body = kind === "button" ? (el.textContent || "").trim() : content.replace(/\n{3,}/g, "\n\n").trim();
   const open = `{{< ${name}${attrs} >}}`;
   const close = `{{< /${name} >}}`;
-  if (kind === "video") return `\n\n${open}\n\n`;
+  if (BLOCKS_WITHOUT_CLOSING_TAG.includes(name)) return `\n\n${open}\n\n`;
   if (kind === "button") return `\n\n${open}${body}${close}\n\n`;
   return `\n\n${open}\n${body === "" ? "" : body + "\n"}${close}\n\n`;
 }

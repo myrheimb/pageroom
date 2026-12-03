@@ -36,6 +36,9 @@ var shippedShortcodeHashes = map[string][]string{
 		"7ac3b8733256a91b173a30e30241eecae0231422fdb59a6af5c56641f94b78b9",
 		"d7f371ded8972d27fd33b101992d0e40637d50cb1accdb5104f6d2718a560af8",
 	},
+	"pr-latest-posts": {
+		"90cf0ff29e4b8c7e50c32b85a7bef321e432f6b2123d5e2bcecad7fe5891a6d3",
+	},
 	"pr-video": {
 		"9fabe4eb0c9609b92b6c000943b40e5f52c1650c6c777553fd6537d32b6bf515",
 		"f51500cb0ca258e304b874b4827ffa2584febe8488070764b27be27b1afe79f0",

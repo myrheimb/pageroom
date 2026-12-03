@@ -5,7 +5,7 @@ import { TableKit } from "@tiptap/extension-table";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it, vi } from "vitest";
 import { htmlToMarkdown, markdownToHtml } from "./markdown";
-import { BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, RawHtmlBlock, RawHtmlInline, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
+import { BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, LatestPostsBlock, RawHtmlBlock, RawHtmlInline, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
 import { deleteBlock, turnInto, turnIntoTargets, type Target } from "./blockMenu";
 
 // TipTap scrolls to the selection one frame after focus, and jsdom can't measure text for that scroll.
@@ -13,7 +13,7 @@ vi.stubGlobal("requestAnimationFrame", () => 0);
 
 function setup(markdown: string) {
   return new Editor({
-    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, VideoBlock],
+    extensions: [StarterKit, TaskList, TaskItem, TableKit, BlockAlign, ImageBlock, ShortcodeBlock, ShortcodeInline, RawHtmlBlock, RawHtmlInline, HeroBlock, CardsBlock, CardBlock, ColumnsBlock, ColumnBlock, ButtonBlock, LatestPostsBlock, VideoBlock],
     content: markdownToHtml(markdown),
   });
 }

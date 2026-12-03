@@ -10,7 +10,7 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import { AlignCenter, AlignLeft, AlignRight, Bold, CheckSquare, Trash2, Code, Columns2, Columns3, GripVertical, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered, PanelTop, Plus, Quote, Strikethrough, Type, Unlink, Underline } from "lucide-react";
 import { htmlToMarkdown, markdownToHtml } from "./markdown";
-import { alignableBlock, BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, RawHtmlBlock, RawHtmlInline, setBlockAlign, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
+import { alignableBlock, BlockAlign, ButtonBlock, CardBlock, CardsBlock, ColumnBlock, ColumnsBlock, HeroBlock, ImageBlock, LatestPostsBlock, RawHtmlBlock, RawHtmlInline, setBlockAlign, ShortcodeBlock, ShortcodeInline, VideoBlock } from "./nodes";
 import { SlashCommand, type SlashHooks } from "./slash";
 import { deleteBlock, turnInto, turnIntoTargets, type Target } from "./blockMenu";
 import { t } from "../i18n";
@@ -49,6 +49,9 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
   const hooks = useRef(props);
   hooks.current = props;
   const hovered = useRef<{ node: PMNode; pos: number } | null>(null);
+  // Loading can change the document without changing what is written, such as a trailing empty paragraph or an image split out of its line.
+  const loaded = useRef<string | null>(null);
+  const edited = useRef(false);
   const [blockMenu, setBlockMenu] = useState<{ pos: number; targets: Target[] } | null>(null);
 
   const editor = useEditor({
@@ -83,6 +86,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       ColumnsBlock,
       ColumnBlock,
       ButtonBlock,
+      LatestPostsBlock,
       VideoBlock,
       ShortcodeBlock,
       ShortcodeInline,
@@ -113,10 +117,16 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         return true;
       },
     },
-    onUpdate: () => hooks.current.onChange(),
+    onUpdate: ({ editor: updated }) => {
+      if (!edited.current && htmlToMarkdown(updated.getHTML()) === loaded.current) return;
+      edited.current = true;
+      hooks.current.onChange();
+    },
     immediatelyRender: true,
     shouldRerenderOnTransaction: false,
   });
+
+  if (editor && loaded.current === null) loaded.current = htmlToMarkdown(editor.getHTML());
 
   useImperativeHandle(ref, () => ({
     getMarkdown: () => (editor ? htmlToMarkdown(editor.getHTML()) : props.markdown),

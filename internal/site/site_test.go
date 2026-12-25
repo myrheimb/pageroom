@@ -417,6 +417,26 @@ func TestMoveActsOnEveryTranslation(t *testing.T) {
 	}
 }
 
+func TestMoveFolderReturnsItsNewPath(t *testing.T) {
+	s := languageFixture(t)
+	if err := os.MkdirAll(filepath.Join(s.Root, "content/posts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"_index.md", "trip.md"} {
+		if err := os.WriteFile(filepath.Join(s.Root, "content/posts", name), []byte("+++\ntitle = 'Post'\n+++\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := s.MovePage("content/posts", "content/news")
+	if err != nil || got != "content/news/posts" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if !fsutil.Exists(filepath.Join(s.Root, "content/news/posts/trip.md")) {
+		t.Fatal("the pages in the folder should have moved")
+	}
+}
+
 func TestDeleteActsOnEveryTranslation(t *testing.T) {
 	s := languageFixture(t)
 	if _, err := s.DeletePage("content/about.md"); err != nil {

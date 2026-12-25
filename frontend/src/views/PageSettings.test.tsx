@@ -15,7 +15,7 @@ async function render(fields: Record<string, unknown>, shown = page) {
   const host = document.createElement("div");
   await act(async () =>
     createRoot(host).render(
-      <PageSettings page={shown as never} fields={fields} setField={() => {}} resolveImage={() => null} pickImage={async () => null} onRenamed={() => {}} save={async () => true} />,
+      <PageSettings page={shown as never} fields={fields} setField={() => {}} resolveImage={() => null} pickImage={async () => null} onRename={async () => {}} />,
     ),
   );
   return host;

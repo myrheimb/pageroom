@@ -18,9 +18,11 @@ export interface PageEditorHandle {
   path: string;
   /** Drops unsaved edits, for a page whose file has been deleted. */
   discard: () => void;
+  /** Reads the page again if something else has rewritten its file. */
+  sync: () => Promise<void>;
 }
 
-export function PageEditor({ ref, path, onPathChange, onDeleted }: { ref?: Ref<PageEditorHandle>; path: string; onPathChange: (p: string) => void; onDeleted: () => void }) {
+export function PageEditor({ ref, path, onPathChange, onRename, onDeleted }: { ref?: Ref<PageEditorHandle>; path: string; onPathChange: (p: string) => void; onRename: (rename: () => Promise<string>) => Promise<void>; onDeleted: () => void }) {
   const { site, refreshChanges, registerFlush, error, setTree } = useStore();
   const [page, setPage] = useState<Page | null>(null);
   const [loadErr, setLoadErr] = useState<AppError | null>(null);
@@ -117,7 +119,11 @@ export function PageEditor({ ref, path, onPathChange, onDeleted }: { ref?: Ref<P
     window.clearTimeout(timer.current);
     pending.current = { set: {}, del: new Set(), body: false };
   }, []);
-  useImperativeHandle(ref, () => ({ path, discard }), [path, discard]);
+  const sync = useCallback(async () => {
+    const hash = await api.getPage(path).then((p) => p.hash, () => "");
+    if (hash !== base.current && !unsaved()) await load();
+  }, [path, load]);
+  useImperativeHandle(ref, () => ({ path, discard, sync }), [path, discard, sync]);
 
   const schedule = useCallback(() => {
     setState("dirty");
@@ -302,7 +308,7 @@ export function PageEditor({ ref, path, onPathChange, onDeleted }: { ref?: Ref<P
         {preview ? (
           <PreviewPane pageURL={url} tick={previewTick} />
         ) : side ? (
-          <PageSettings page={page} fields={fields} setField={setField} resolveImage={resolveImage} pickImage={pickImage} onRenamed={onPathChange} save={flush} />
+          <PageSettings page={page} fields={fields} setField={setField} resolveImage={resolveImage} pickImage={pickImage} onRename={onRename} />
         ) : null}
       </div>
 

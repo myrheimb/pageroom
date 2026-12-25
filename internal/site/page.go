@@ -406,7 +406,8 @@ func pagePaths(index map[string][]string, rel string) []string {
 
 // MovePage moves a page, every translation and its images for bundles, into
 // another section, and records the old addresses in "aliases" so existing
-// links keep working. It returns the new path of rel.
+// links keep working. A moved folder keeps no old addresses. It returns the
+// new path of rel.
 func (s *Site) MovePage(rel, toSection string) (string, error) {
 	if !s.inContent(rel) || !s.inContent(toSection) {
 		return "", fsutil.ErrOutsideRoot
@@ -476,6 +477,10 @@ func (s *Site) MovePage(rel, toSection string) (string, error) {
 		}
 	}
 	for _, filePath := range paths {
+		// A folder has no front matter to keep an old address in.
+		if info, err := os.Stat(filepath.Join(s.Root, filepath.FromSlash(newPaths[filePath]))); err == nil && info.IsDir() {
+			continue
+		}
 		if err := s.addAlias(newPaths[filePath], oldURLs[filePath]); err != nil {
 			return "", err
 		}

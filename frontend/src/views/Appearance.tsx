@@ -31,30 +31,56 @@ export function AppearanceView({ tab }: { tab: "style" | "css" | "themes" }) {
 }
 
 function StyleEditor({ mode }: { mode: "style" | "css" }) {
-  const { error, refreshChanges } = useStore();
+  const { error, refreshChanges, registerFlush } = useStore();
   const [st, setSt] = useState<StyleState | null>(null);
   const [style, setStyle] = useState<Style | null>(null);
   const [saved, setSaved] = useState<Style | null>(null);
   const [tick, setTick] = useState(0);
   const [saving, setSaving] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  const onScreen = useRef<Style | null>(null);
+  const onDisk = useRef<Style | null>(null);
+  const queue = useRef(Promise.resolve(true));
+
+  const show = (s: Style) => {
+    onScreen.current = s;
+    setStyle(s);
+  };
 
   useEffect(() => {
-    api.getStyle().then((s) => { setSt(s); setStyle(s.style); setSaved(s.style); }).catch(error);
+    api.getStyle().then((s) => { setSt(s); show(s.style); setSaved(s.style); onDisk.current = s.style; }).catch(error);
   }, []);
 
   // Changes apply to the preview right away (saved to disk, not yet published).
-  const persist = async (s: Style) => {
-    setSaving(true);
-    try {
-      await api.saveStyle(s);
-      setSaved(s);
-      setTick((t) => t + 1);
-      refreshChanges();
-    } catch (e) { error(e, t.appearance.couldntApply); } finally { setSaving(false); }
+  const persist = (s: Style) => {
+    window.clearTimeout(timer.current);
+    // One save at a time, so an older style never lands on top of a newer one.
+    queue.current = queue.current.then(async () => {
+      setSaving(true);
+      try {
+        await api.saveStyle(s);
+        onDisk.current = s;
+        setSaved(s);
+        setTick((t) => t + 1);
+        refreshChanges();
+        return true;
+      } catch (e) {
+        error(e, t.appearance.couldntApply);
+        return false;
+      } finally { setSaving(false); }
+    });
+    return queue.current;
   };
+  // Saves what is on screen, so a change that was undone leaves nothing to save.
+  const flush = async () => {
+    window.clearTimeout(timer.current);
+    await queue.current;
+    while (JSON.stringify(onScreen.current) !== JSON.stringify(onDisk.current)) if (!(await persist(onScreen.current!))) return false;
+    return true;
+  };
+  useEffect(() => registerFlush(flush), []);
   const update = (s: Style, delay = 500) => {
-    setStyle(s);
+    show(s);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => persist(s), delay);
   };
@@ -112,7 +138,7 @@ function StyleEditor({ mode }: { mode: "style" | "css" }) {
             </div>
             <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
               <Suspense fallback={<div className="page-pad"><Spinner /></div>}>
-                <CodeEditor value={style.customCSS} onChange={(v) => setStyle({ ...style, customCSS: v })} onSave={() => persist(style)} />
+                <CodeEditor value={style.customCSS} onChange={(v) => show({ ...style, customCSS: v })} onSave={() => persist(style)} />
               </Suspense>
             </div>
           </>

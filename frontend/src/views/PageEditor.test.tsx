@@ -78,7 +78,7 @@ describe("saving the cover", () => {
 describe("the page editor's title", () => {
   const titleField = async () => {
     const host = document.createElement("div");
-    await act(async () => createRoot(host).render(<PageEditor path="content/a.md" onPathChange={() => {}} onDeleted={() => {}} />));
+    await act(async () => createRoot(host).render(<PageEditor path="content/a.md" onPathChange={() => {}} onRename={async () => {}} onDeleted={() => {}} />));
     return host.querySelector(".title-input");
   };
 
@@ -95,7 +95,7 @@ describe("the page editor's title", () => {
 describe("the page editor's cover", () => {
   it("saves the picked picture to image and the typed description to imageAlt", async () => {
     const host = document.createElement("div");
-    await act(async () => createRoot(host).render(<PageEditor path="content/a.md" onPathChange={() => {}} onDeleted={() => {}} />));
+    await act(async () => createRoot(host).render(<PageEditor path="content/a.md" onPathChange={() => {}} onRename={async () => {}} onDeleted={() => {}} />));
     await click(host, t.editor.coverAdd);
     await click(host, "pick-beach");
     await act(async () => {

@@ -442,3 +442,138 @@ describe("deleting right after typing", () => {
     await closedAndFree();
   });
 });
+
+describe("keeping text through a move", () => {
+  /** A small fake of the site folder, so a save to a path or version that is gone fails as it would. */
+  let versions: Record<string, number>;
+  let moved: TreeNode;
+  const startPaths = ["content/about.md", "content/about.ja.md", "content/news.md", "content/posts/trip.md"];
+  const relocate = (node: TreeNode, from: string, to: string): TreeNode => {
+    const moved = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
+    return { ...node, path: moved(node.path), translations: node.translations?.map((translation) => ({ ...translation, path: moved(translation.path) })), children: node.children?.map((child) => relocate(child, from, to)) };
+  };
+  const rename = (from: string, to: string) => {
+    for (const path of Object.keys(versions)) {
+      if (path !== from && !path.startsWith(from + "/")) continue;
+      const target = to + path.slice(from.length);
+      versions[target] = versions[path]! + 1; // moving adds an alias to the file
+      files[target] = files[path]!;
+      delete versions[path];
+      delete files[path];
+    }
+    moved = relocate(moved, from, to);
+    vi.mocked(api.getSite).mockResolvedValue({ ...site, tree: moved } as never);
+  };
+  /** Renames a page file and its Japanese translation, and returns the new path of the one asked for. */
+  const moveFiles = (path: string, to: (file: string) => string) => {
+    const primary = path.replace(".ja.md", ".md");
+    for (const file of [primary, primary.replace(".md", ".ja.md")]) if (file in versions) rename(file, to(file));
+    return to(path);
+  };
+
+  beforeEach(() => {
+    moved = tree;
+    versions = Object.fromEntries(startPaths.map((path) => [path, 1]));
+    for (const path of startPaths) files[path] = "";
+    vi.mocked(api.getPage).mockImplementation(async (path) => {
+      if (!(path in versions)) throw { message: "gone" };
+      return { ...page(path, files[path]), hash: "h" + versions[path] } as never;
+    });
+    vi.mocked(api.savePage).mockImplementation(async (request) => {
+      if (!(request.path in versions) || request.baseHash !== "h" + versions[request.path]) throw { code: "changed-on-disk" };
+      if (request.body !== undefined) files[request.path] = request.body;
+      versions[request.path]!++;
+      return { ...page(request.path, files[request.path]), hash: "h" + versions[request.path] } as never;
+    });
+    vi.mocked(api.movePage).mockImplementation(async (path, section) => {
+      const into = (file: string) => section + file.slice(file.lastIndexOf("/"));
+      if (path.endsWith(".md")) return moveFiles(path, into);
+      rename(path, into(path));
+      return into(path);
+    });
+    vi.mocked(api.renameSlug).mockImplementation(async (path) => moveFiles(path, (file) => file.replace(/[^/.]+(?=(\.ja)?\.md$)/, "renamed")));
+    vi.mocked(api.reorderPages).mockImplementation(async (paths) => {
+      for (const path of paths) if (path in versions) versions[path]!++;
+    });
+  });
+
+  const nothing = async () => {};
+  const inJapanese = () => click(button("ja", host.querySelector('.editor-toolbar [role="group"]')!));
+  const inTrip = () => click(row("Trip"));
+  const dragTo = async (moved: object, target: string) => {
+    await act(async () => { void drag.end({ active: { data: { current: { node: moved } } }, over: { id: target } }); });
+    await settle();
+  };
+  const moveFromMenu = async () => {
+    await click(button(t.pageTree.moveToSection, row("About")));
+    await click(Array.from(document.querySelectorAll(".dialog .list-item")).find((item) => item.textContent?.includes("Posts")));
+  };
+  const fromTree = () => click(button(t.pageTree.changeAddress, row("About")));
+  const fromSidePanel = () => click(button(t.pageSettings.change, host.querySelector(".editor-layout aside")!));
+  const posts = tree.children![2]!;
+
+  const moves = {
+    "move to section": [nothing, moveFromMenu, "content/posts/about.md"],
+    "move to section, translation open": [inJapanese, moveFromMenu, "content/posts/about.ja.md"],
+    "drag into a folder": [nothing, () => dragTo(about, "into:content/posts"), "content/posts/about.md"],
+    "drag into a folder, translation open": [inJapanese, () => dragTo(about, "into:content/posts"), "content/posts/about.ja.md"],
+    "drag the folder that holds it": [inTrip, () => dragTo(posts, "into:content/archive"), "content/archive/posts/trip.md"],
+    "drag to reorder": [nothing, () => dragTo(about, "end:content"), "content/about.md"],
+    "drag to reorder into another folder": [nothing, () => dragTo(about, "end:content/posts"), "content/posts/about.md"],
+    "change address": [nothing, fromTree, "content/renamed.md"],
+    "change address, translation open": [inJapanese, fromTree, "content/renamed.ja.md"],
+    "change address from the side panel": [inTrip, fromSidePanel, "content/posts/renamed.md"],
+  } as const;
+
+  const keptAndSaves = async (path: string) => {
+    expect(openPath()).toBe("/" + path + "/");
+    expect(files[path]).toContain("sourdough");
+    expect(text()).toContain("sourdough");
+    await type(" and rye");
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(files[path]).toContain("and rye");
+    expect(document.body.textContent).not.toContain(t.pageEditor.conflictTitle);
+    expect(useStore.getState().toasts).toEqual([]);
+  };
+
+  it.each(Object.entries(moves))("has the text at the new path and keeps saving: %s", async (_, [open, move, path]) => {
+    await open();
+    await type("sourdough");
+    await move();
+    await keptAndSaves(path);
+  });
+
+  const locked = () => host.querySelector(".editor-layout")!.closest("[inert]") !== null;
+
+  it.each([
+    ["drag into a folder", () => dragTo(about, "into:content/posts"), api.movePage],
+    ["change address from the side panel", fromSidePanel, api.renameSlug],
+  ] as const)("takes no typing while the move runs: %s", async (_, move, call) => {
+    if (call === api.renameSlug) await inTrip();
+    let release = () => {};
+    vi.mocked(call).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve("content/news.md"); }));
+    await move();
+    expect(locked()).toBe(true);
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(locked()).toBe(false);
+  });
+
+  it("follows a page that moved although putting it in order failed", async () => {
+    vi.mocked(api.reorderPages).mockRejectedValueOnce({ message: "no" });
+    await type("sourdough");
+    await dragTo(about, "end:content/posts");
+    expect(openPath()).toBe("/content/posts/about.md/");
+    expect(files["content/posts/about.md"]).toContain("sourdough");
+    expect(locked()).toBe(false);
+  });
+
+  it("stays on another page opened while the move ran", async () => {
+    let release = () => {};
+    const move = vi.mocked(api.movePage).getMockImplementation()!;
+    vi.mocked(api.movePage).mockImplementationOnce((path, section) => new Promise((resolve) => { release = () => resolve(move(path, section)); }));
+    await dragTo(about, "into:content/posts");
+    await click(row("News"));
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(openPath()).toBe("/content/news.md/");
+  });
+});

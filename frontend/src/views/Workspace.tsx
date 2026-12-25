@@ -109,7 +109,7 @@ export function Workspace() {
             { label: t.workspace.showSiteFolder, icon: <FolderOpen size={14} />, run: () => api.revealSite() },
             ...(liveURL ? [{ label: t.workspace.visitLiveSite, icon: <ExternalLink size={14} />, run: () => api.openExternal(liveURL) }] : []),
             { separator: true },
-            { label: t.workspace.switchSite, icon: <LogOut size={14} />, run: async () => { await flushAll(); await api.stopPreview().catch(() => {}); useStore.getState().setSite(null); } },
+            { label: t.workspace.switchSite, icon: <LogOut size={14} />, run: async () => { if (!(await flushAll())) return; await api.stopPreview().catch(() => {}); useStore.getState().setSite(null); } },
           ]}
         />
         <nav className="nav" aria-label={t.workspace.mainNavigation}>
@@ -157,7 +157,7 @@ export function Workspace() {
           {liveURL && <button className="btn" onClick={() => api.openExternal(liveURL)}><ExternalLink size={15} /> {t.workspace.liveSite}</button>}
           <button className="btn" onClick={async () => { await flushAll(); setSitePreview(true); }}><Monitor size={15} /> {t.workspace.previewSite}</button>
           {site.git.remote || site.git.direct ? (
-            <button className="btn primary" onClick={async () => { await flushAll(); set({ publishOpen: true }); }}>
+            <button className="btn primary" onClick={async () => { if (await flushAll()) set({ publishOpen: true }); }}>
               <Rocket size={15} /> {t.workspace.publish} {changes.length > 0 && <span className="badge">{changes.length}</span>}
             </button>
           ) : (

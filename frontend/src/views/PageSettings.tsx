@@ -13,7 +13,7 @@ interface Props {
   resolveImage: (src: string) => string | null;
   pickImage: () => Promise<{ ref: string; alt?: string } | null>;
   onRenamed: (newPath: string) => void;
-  save: () => Promise<void>;
+  save: () => Promise<boolean>;
 }
 
 // Keys with their own controls, hidden from "Other settings".
@@ -73,7 +73,7 @@ export function PageSettings({ page, fields, setField, resolveImage, pickImage, 
               const cur = page.url.replace(/\/$/, "").split("/").pop() ?? "";
               const slug = await ask.prompt(t.pageSettings.changeAddressTitle, t.pageSettings.newAddress, "my-page", cur);
               if (!slug || slug === cur) return;
-              try { await save(); onRenamed(await api.renameSlug(page.path, slug)); } catch (e) { error(e); }
+              try { if (await save()) onRenamed(await api.renameSlug(page.path, slug)); } catch (e) { error(e); }
             }}><Pencil size={12} /> {t.pageSettings.change}</button>
           )}
         </div>

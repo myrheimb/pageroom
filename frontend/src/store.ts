@@ -18,7 +18,8 @@ export interface Toast {
   action?: { label: string; run: () => void };
 }
 
-type Flusher = () => Promise<void>;
+/** Saves pending edits and resolves to false when some are still unsaved. */
+type Flusher = () => Promise<boolean>;
 
 interface State {
   site: SiteState | null;
@@ -39,7 +40,8 @@ interface State {
 
   setSite(s: SiteState | null): void;
   setTree(t: TreeNode): void;
-  go(v: View): void;
+  /** Opens a view once pending edits are saved. Resolves to false if it stayed. */
+  go(v: View): Promise<boolean>;
   refresh(): Promise<void>;
   refreshChanges(): Promise<void>;
   toast(t: Omit<Toast, "id">): void;
@@ -48,10 +50,11 @@ interface State {
   set(p: Partial<State>): void;
   /** Editors register a flush so pending typing is saved before sync/publish. */
   registerFlush(f: Flusher): () => void;
-  flushAll(): Promise<void>;
+  flushAll(): Promise<boolean>;
 }
 
 let toastId = 1;
+let navigation = 0;
 
 export const useStore = create<State>((set, get) => ({
   site: null,
@@ -75,7 +78,13 @@ export const useStore = create<State>((set, get) => ({
     const s = get().site;
     if (s) set({ site: { ...s, tree } });
   },
-  go: (view) => set({ view }),
+  go: async (view) => {
+    const current = ++navigation;
+    // A later call wins over one that is still waiting for the save.
+    if (!(await get().flushAll()) || current !== navigation) return false;
+    set({ view });
+    return true;
+  },
   refresh: async () => {
     try {
       const site = await api.getSite();
@@ -109,13 +118,15 @@ export const useStore = create<State>((set, get) => ({
     return () => get().flushers.delete(f);
   },
   flushAll: async () => {
+    let saved = true;
     for (const f of Array.from(get().flushers)) {
       try {
-        await f();
+        saved = (await f()) && saved;
       } catch {
-        /* the editor shows its own save errors */
+        saved = false; // the editor shows its own save errors
       }
     }
+    return saved;
   },
 }));
 

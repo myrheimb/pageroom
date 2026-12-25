@@ -13,10 +13,11 @@ interface Props {
   changed: Set<string>;
   onOpen: (path: string) => void;
   onChanged: (newSelected?: string) => void;
+  onDeleted: (node: TreeNode) => void;
   labelFor: (section: TreeNode) => string;
 }
 
-export function PageTree({ tree, selected, languages, changed, onOpen, onChanged, labelFor }: Props) {
+export function PageTree({ tree, selected, languages, changed, onOpen, onChanged, onDeleted, labelFor }: Props) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<Set<string>>(() => new Set(tree.children?.filter((c) => c.kind === "section").map((c) => c.path) ?? []));
   const [dragging, setDragging] = useState<TreeNode | null>(null);
@@ -48,6 +49,7 @@ export function PageTree({ tree, selected, languages, changed, onOpen, onChanged
       if (target.startsWith("into:")) {
         const section = target.slice(5);
         if (parentOf(tree, node.path)?.path === section) return;
+        if (!(await useStore.getState().flushAll())) return;
         const np = await api.movePage(node.path, section);
         setOpen((o) => new Set(o).add(section));
         onChanged(selected === node.path ? np : undefined);
@@ -55,6 +57,7 @@ export function PageTree({ tree, selected, languages, changed, onOpen, onChanged
         const [kind, ...rest] = target.split(":");
         const ref = rest.join(":");
         const parent = kind === "end" ? findSection(tree, ref)! : parentOf(tree, ref)!;
+        if (!(await useStore.getState().flushAll())) return;
         let path = node.path;
         if (parentOf(tree, node.path)?.path !== parent.path) path = await api.movePage(node.path, parent.path);
         const siblings = (parent.children ?? []).map((c) => c.path).filter((p) => p !== node.path);
@@ -81,7 +84,7 @@ export function PageTree({ tree, selected, languages, changed, onOpen, onChanged
         onToggle={() => toggle(n.path)}
         onOpen={onOpen}
         onActivate={() => (n.kind === "page" ? onOpen(n.path) : n.indexFile ? onOpen(n.indexFile) : toggle(n.path))}
-        menu={rowMenu(n, { newIn, onChanged, onOpen, error })}
+        menu={rowMenu(n, { newIn, selected, onChanged, onDeleted, onOpen, error })}
         dropInto={n.kind === "section" && !!dragging && dragging.path !== n.path}
       />
       {n.kind === "section" && (open.has(n.path) || query) && (
@@ -112,7 +115,7 @@ export function PageTree({ tree, selected, languages, changed, onOpen, onChanged
       <DndContext sensors={sensors} onDragStart={(e) => setDragging(e.active.data.current?.node ?? null)} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
         <div className="tree" role="tree" aria-label={t.pageTree.pages}>
           <Row node={tree} depth={0} label={t.pageTree.homePage} selected={selected === tree.indexFile} multilingual={false} expanded changed={!!tree.indexFile && changed.has(tree.indexFile)} isRoot
-            onToggle={() => {}} onOpen={onOpen} onActivate={() => tree.indexFile && onOpen(tree.indexFile)} menu={rowMenu(tree, { newIn, onChanged, onOpen, error })} dropInto={!!dragging} />
+            onToggle={() => {}} onOpen={onOpen} onActivate={() => tree.indexFile && onOpen(tree.indexFile)} menu={rowMenu(tree, { newIn, selected, onChanged, onDeleted, onOpen, error })} dropInto={!!dragging} />
           {rows(visible.children ?? [], 0)}
           {!visible.children?.length && <div className="empty small">{t.pageTree.noMatch(query)}</div>}
         </div>
@@ -181,7 +184,7 @@ function Gap({ id, depth, active }: { id: string; depth: number; active: boolean
   );
 }
 
-function rowMenu(n: TreeNode, h: { newIn: (s: TreeNode, k: "page" | "section") => void; onChanged: (p?: string) => void; onOpen: (p: string) => void; error: (e: unknown, t?: string) => void }) {
+function rowMenu(n: TreeNode, h: { newIn: (s: TreeNode, k: "page" | "section") => void; selected?: string; onChanged: (p?: string) => void; onDeleted: (node: TreeNode) => void; onOpen: (p: string) => void; error: (e: unknown, t?: string) => void }) {
   const items: React.ComponentProps<typeof Menu>["items"] = [];
   if (n.kind === "section") {
     items.push({ label: t.pageTree.newPageHere, icon: <FilePlus2 size={14} />, run: () => h.newIn(n, "page") });
@@ -195,7 +198,7 @@ function rowMenu(n: TreeNode, h: { newIn: (s: TreeNode, k: "page" | "section") =
         const cur = n.url.replace(/\/$/, "").split("/").pop() ?? "";
         const slug = await ask.prompt(t.pageTree.changeAddressTitle, t.pageTree.newAddressOf(n.url), "my-page", cur);
         if (!slug || slug === cur) return;
-        try { h.onChanged(await api.renameSlug(n.path, slug)); } catch (e) { h.error(e); }
+        try { if (await useStore.getState().flushAll()) h.onChanged(await api.renameSlug(n.path, slug)); } catch (e) { h.error(e); }
       },
     });
   }
@@ -211,12 +214,23 @@ function rowMenu(n: TreeNode, h: { newIn: (s: TreeNode, k: "page" | "section") =
           t.common.delete, true,
         );
         if (!ok) return;
-        try { await api.deletePage(n.kind === "section" ? n.path : n.path); h.onChanged(); } catch (e) { h.error(e); }
+        try {
+          // The copy in the trash should have the last words typed. A save that fails doesn't stop the delete.
+          if (h.selected && holds(n, h.selected)) await useStore.getState().flushAll();
+          await api.deletePage(n.path);
+          h.onDeleted(n);
+        } catch (e) { h.error(e); }
       },
     });
   }
   if (n.kind === "page") items.splice(2, 0, { label: t.pageTree.moveToSection, icon: <FolderInput size={14} />, run: () => window.dispatchEvent(new CustomEvent("pageroom:move", { detail: n.path })) });
   return items;
+}
+
+/** Whether deleting node also deletes the file at path. */
+export function holds(node: TreeNode, path: string): boolean {
+  if (node.kind === "section") return path.startsWith(node.path + "/");
+  return path === node.path || !!node.translations?.some((translation) => translation.path === path);
 }
 
 function countAll(n: TreeNode): number {

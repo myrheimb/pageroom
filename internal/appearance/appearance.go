@@ -554,6 +554,58 @@ func (e *Engine) Load() Style {
 	return s
 }
 
+// Refresh rewrites the rules Pageroom has generated under root when it now
+// writes them differently. The line with the choices, the custom CSS and
+// anything outside Pageroom's block in custom.css stay as they are.
+func Refresh(root string) error {
+	return errors.Join(
+		refreshFile(filepath.Join(root, filepath.FromSlash(stylesheet)), ""),
+		refreshFile(filepath.Join(root, "assets", "css", "custom.css"), beginMarker),
+	)
+}
+
+// refreshFile refreshes the rules that follow opening, or that start the file
+// when opening is empty.
+func refreshFile(path, opening string) error {
+	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	text := string(content)
+	start := strings.Index(text, opening)
+	if start < 0 {
+		return nil
+	}
+	start += len(opening)
+	if opening != "" {
+		start = len(text) - len(strings.TrimLeft(text[start:], "\r\n"))
+	}
+	header, rest, _ := strings.Cut(text[start:], "\n")
+	choices, isPageroom := strings.CutPrefix(header, tokensPfx)
+	generated, _, marked := strings.Cut(rest, customMark)
+	if !isPageroom || !marked || strings.Contains(generated, endMarker) {
+		return nil
+	}
+	// Rules made from choices that can't be read would replace good ones.
+	tokens := Tokens{Radius: -1}
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimRight(choices, "\r"), " */")), &tokens); err != nil {
+		return err
+	}
+	if err := tokens.Validate(); err != nil {
+		return err
+	}
+	css := tokens.CSS() + "\n"
+	// Git may have checked the file out with Windows line endings.
+	if strings.ReplaceAll(generated, "\r\n", "\n") == css {
+		return nil
+	}
+	from := start + len(header) + 1
+	return fsutil.WriteFileAtomic(path, []byte(text[:from]+css+text[from+len(generated):]), 0o644)
+}
+
 func extractBlock(b []byte) []byte {
 	s := string(b)
 	i := strings.Index(s, beginMarker)

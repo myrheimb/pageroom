@@ -193,6 +193,8 @@ func (a *App) OpenSite(path string) (*SiteState, error) {
 	}
 	// A template that can't be updated leaves the site working with the older one.
 	_, _ = s.UpdateShortcodes()
+	// A stylesheet that can't be rewritten leaves the site working with the older rules.
+	_ = appearance.Refresh(s.Root)
 	var repo *gitsync.Repo
 	if r, err := gitsync.Open(s.Root, a.gitOptions()); err == nil {
 		repo = r

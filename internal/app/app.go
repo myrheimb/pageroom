@@ -37,8 +37,10 @@ type App struct {
 	github   *secrets.GitHubAuth
 	hugo     *hugo.Manager
 
-	cloudflareHTTP *http.Client      // nil uses the default. Tests replace it.
-	wordPressFetch wordpress.Fetcher // nil downloads over HTTP. Tests replace it.
+	cloudflareHTTP *http.Client       // nil uses the default. Tests replace it.
+	wordPressFetch wordpress.Fetcher  // nil downloads over HTTP. Tests replace it.
+	emit           func(event string) // Tests replace it.
+	quit           func()             // Tests replace it.
 
 	mu          sync.Mutex
 	previewMu   sync.Mutex
@@ -57,6 +59,7 @@ type App struct {
 
 	pendingDevice *secrets.DeviceCode
 	closing       bool
+	closeTimer    *time.Timer
 }
 
 func NewApp() (*App, error) {
@@ -71,6 +74,8 @@ func NewApp() (*App, error) {
 	return &App{
 		dirs:     dirs,
 		settings: st,
+		emit:     func(event string) { application.Get().Event.Emit(event) },
+		quit:     func() { application.Get().Quit() },
 		creds:    &secrets.Store{Backend: secrets.Keyring{}, Redactor: redactor},
 		github:   &secrets.GitHubAuth{ClientID: secrets.GitHubClientID},
 		hugo:     &hugo.Manager{CacheDir: filepath.Join(dirs.Cache, "hugo")},
@@ -90,27 +95,46 @@ func (a *App) ServiceShutdown() error {
 	return nil
 }
 
-// ShouldQuit holds the window open until the UI has saved any typing
-// (it calls ConfirmClose), or 3 seconds pass, so closing never loses text.
+// closeWait is how long the UI has to answer a close request, so a window
+// that has stopped responding can still be closed.
+const closeWait = 3 * time.Second
+
+// ShouldQuit holds the window open until the UI has saved any typing and
+// calls ConfirmClose, so closing never loses text.
 func ShouldQuit(a *App) bool {
 	a.mu.Lock()
-	allowed := a.closing
-	a.closing = true
-	a.mu.Unlock()
-	if allowed {
+	if a.closing {
+		a.mu.Unlock()
 		return true
 	}
-	application.Get().Event.Emit("app:closing")
-	time.AfterFunc(3*time.Second, application.Get().Quit)
+	a.stopCloseTimer()
+	a.closeTimer = time.AfterFunc(closeWait, a.ConfirmClose)
+	a.mu.Unlock()
+	a.emit("app:closing")
 	return false
 }
 
-// ConfirmClose is called by the UI once pending edits are saved.
+// HoldClose is called by the UI when it starts on a close request, so that a
+// slow save or an open question isn't cut off.
+func (a *App) HoldClose() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stopCloseTimer()
+}
+
+// ConfirmClose is called by the UI once pending edits are saved, or once the
+// person chooses to close without saving them.
 func (a *App) ConfirmClose() {
 	a.mu.Lock()
 	a.closing = true
 	a.mu.Unlock()
-	application.Get().Quit()
+	a.quit()
+}
+
+func (a *App) stopCloseTimer() {
+	if a.closeTimer != nil {
+		a.closeTimer.Stop()
+	}
 }
 
 func (a *App) closeSite() {

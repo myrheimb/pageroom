@@ -4,17 +4,24 @@ import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "./Workspace";
 import { api } from "../api";
+import { ask, AskHost } from "../ui";
 import { useStore } from "../store";
 import type { TreeNode } from "../api";
-import { t } from "../i18n";
+import { setLanguage, t } from "../i18n";
 
 const drag = vi.hoisted(() => ({ end: (() => {}) as (event: unknown) => unknown }));
 
+const events = vi.hoisted(() => new Map<string, () => void>());
+const dialogs = vi.hoisted(() => ({} as { ask: typeof import("../ui").ask }));
+
 vi.mock("../api", () => ({
   api: Object.fromEntries(
-    ["getPage", "savePage", "getSite", "getTree", "getChanges", "sync", "deletePage", "movePage", "reorderPages", "renameSlug", "addTranslation", "history", "stopPreview", "confirmClose", "importMediaData"].map((name) => [name, vi.fn()]),
+    ["getPage", "savePage", "getSite", "getTree", "getChanges", "sync", "deletePage", "movePage", "reorderPages", "renameSlug", "addTranslation", "history", "stopPreview", "holdClose", "confirmClose", "showWindow", "importMediaData"].map((name) => [name, vi.fn()]),
   ),
-  on: () => () => {},
+  on: (event: string, callback: () => void) => {
+    events.set(event, callback);
+    return () => events.delete(event);
+  },
   resolveImageRef: (src: string) => src,
   siteFileURL: (path: string) => "/files/" + path,
   translate: (error: unknown) => error,
@@ -29,13 +36,17 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
     },
   };
 });
-vi.mock("../ui", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../ui")>()),
-  ask: { prompt: vi.fn(async () => "renamed"), confirm: vi.fn(async () => true) },
-  Menu: ({ items }: { items: { label?: string; run?: () => void }[] }) => (
-    <>{items.map((item, index) => item.label && <button key={index} onClick={item.run}>{item.label}</button>)}</>
-  ),
-}));
+vi.mock("../ui", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../ui")>();
+  dialogs.ask = original.ask;
+  return {
+    ...original,
+    ask: { prompt: vi.fn(async () => "renamed"), confirm: vi.fn(async () => true) },
+    Menu: ({ items }: { items: { label?: string; run?: () => void }[] }) => (
+      <>{items.map((item, index) => item.label && <button key={index} onClick={item.run}>{item.label}</button>)}</>
+    ),
+  };
+});
 vi.mock("./Dashboard", () => ({ Dashboard: () => null }));
 vi.mock("./Media", () => ({ MediaView: () => <div>media-screen</div> }));
 vi.mock("./Preview", () => ({ PreviewPane: () => null, SitePreview: () => null }));
@@ -116,10 +127,13 @@ beforeEach(async () => {
   vi.mocked(api.reorderPages).mockResolvedValue(undefined as never);
   vi.mocked(api.addTranslation).mockResolvedValue("content/about.nb.md");
   vi.mocked(api.stopPreview).mockResolvedValue(undefined as never);
+  vi.mocked(api.holdClose).mockResolvedValue(undefined);
+  vi.mocked(api.confirmClose).mockResolvedValue(undefined);
+  vi.mocked(api.showWindow).mockResolvedValue(undefined);
   useStore.setState({ site: site as never, view: { kind: "pages", path: "content/about.md" }, toasts: [], publishOpen: false, flushers: new Set() });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root.render(<Workspace />));
+  await act(async () => root.render(<><Workspace /><AskHost /></>));
   await settle();
 });
 
@@ -273,6 +287,91 @@ describe("leaving when the save does not go through", () => {
     await click(button(t.pageEditor.reloadFromDisk));
     await click(button(t.workspace.images));
     expect(host.textContent).toContain("media-screen");
+  });
+});
+
+const close = async () => {
+  await act(async () => { events.get("app:closing")!(); });
+  await settle();
+};
+const questions = () => Array.from(document.querySelectorAll(".dialog h2")).filter((heading) => heading.textContent === t.workspace.unsavedTitle);
+
+describe("closing the app right after typing", () => {
+  beforeEach(() => { vi.mocked(ask.confirm).mockImplementation(dialogs.ask.confirm); });
+  afterEach(async () => {
+    const unanswered = button(t.workspace.goBack);
+    if (unanswered) await click(unanswered);
+    vi.mocked(ask.confirm).mockImplementation(async () => true);
+    setLanguage("en");
+  });
+
+  it("saves before closing, however long that takes", async () => {
+    const release = holdSave();
+    await type("sourdough");
+    await close();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(api.holdClose).toHaveBeenCalled();
+    expect(api.savePage).toHaveBeenCalledWith(saved("sourdough"));
+    expect(api.confirmClose).not.toHaveBeenCalled();
+    await release();
+    expect(api.confirmClose).toHaveBeenCalledTimes(1);
+    expect(questions()).toHaveLength(0);
+  });
+
+  const failures = {
+    "a failed save": { code: "io", message: "disk full" },
+    "a page changed on disk": { code: "changed-on-disk" },
+  };
+
+  describe.each(Object.entries(failures))("after %s", (_, failure) => {
+    beforeEach(async () => {
+      vi.mocked(api.savePage).mockRejectedValue(failure);
+      await type("sourdough");
+      await close();
+    });
+
+    it("stays open and asks", () => {
+      expect(questions()).toHaveLength(1);
+      expect(api.showWindow).toHaveBeenCalled();
+      expect(api.confirmClose).not.toHaveBeenCalled();
+    });
+
+    it("goes back to the page with the text", async () => {
+      await click(button(t.workspace.goBack));
+      expect(questions()).toHaveLength(0);
+      expect(text()).toContain("sourdough");
+      expect(api.confirmClose).not.toHaveBeenCalled();
+    });
+
+    it("closes without saving", async () => {
+      await click(button(t.workspace.closeWithoutSaving));
+      expect(api.confirmClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks again when closing again after going back", async () => {
+      await click(button(t.workspace.goBack));
+      await close();
+      expect(questions()).toHaveLength(1);
+      expect(api.holdClose).toHaveBeenCalledTimes(2);
+      expect(api.confirmClose).not.toHaveBeenCalled();
+    });
+
+    it("asks once when closing again during the question", async () => {
+      await close();
+      expect(questions()).toHaveLength(1);
+      await click(button(t.workspace.closeWithoutSaving));
+      expect(api.confirmClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("asks in Japanese", async () => {
+    setLanguage("ja");
+    vi.mocked(api.savePage).mockRejectedValue({ code: "io", message: "disk full" });
+    await type("sourdough");
+    await close();
+    expect(document.body.textContent).toContain("保存されていない変更があります");
+    expect(button("保存せずに終了")).toBeDefined();
+    expect(button("編集に戻る")).toBeDefined();
   });
 });
 

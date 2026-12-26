@@ -132,6 +132,10 @@ export const ja: Messages = {
     keepMyChoices: "選んだ内容で確定",
     allSorted: "解決しました",
     allSortedBody: "あなたの変更とチームの変更をまとめました。",
+    unsavedTitle: "保存されていない変更があります",
+    unsavedBody: "このまま終了すると変更内容が失われます。",
+    goBack: "編集に戻る",
+    closeWithoutSaving: "保存せずに終了",
   },
 
   dashboard: {

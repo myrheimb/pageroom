@@ -5,7 +5,7 @@ import {
 import { api, on, type Conflict } from "../api";
 import { countPages, useStore, type View } from "../store";
 import { t } from "../i18n";
-import { Menu, Spinner, Tip, timeAgo } from "../ui";
+import { ask, Menu, Spinner, Tip, timeAgo } from "../ui";
 import { PublishDialog, ConflictResolver } from "../dialogs/Publish";
 import { ImportReport } from "../dialogs/WordPress";
 import { Dashboard } from "./Dashboard";
@@ -55,7 +55,7 @@ export function Workspace() {
   useEffect(() => {
     refreshChanges();
     sync(true);
-    const t = setInterval(() => sync(true), SYNC_EVERY_MS);
+    const interval = setInterval(() => sync(true), SYNC_EVERY_MS);
     const onFocus = () => { refreshChanges(); };
     window.addEventListener("focus", onFocus);
     const offFiles = on("site:files-changed", async () => {
@@ -63,8 +63,15 @@ export function Workspace() {
       refreshChanges();
     });
     const offPrefs = on("site:prefs-changed", refresh);
-    const offClose = on("app:closing", async () => { await flushAll(); api.confirmClose(); });
-    return () => { clearInterval(t); window.removeEventListener("focus", onFocus); offFiles(); offPrefs(); offClose(); };
+    const offClose = on("app:closing", async () => {
+      api.holdClose();
+      if (!(await flushAll())) {
+        api.showWindow();
+        if (!(await ask.confirm(t.workspace.unsavedTitle, t.workspace.unsavedBody, t.workspace.closeWithoutSaving, true, t.workspace.goBack))) return;
+      }
+      api.confirmClose();
+    });
+    return () => { clearInterval(interval); window.removeEventListener("focus", onFocus); offFiles(); offPrefs(); offClose(); };
   }, []);
 
   if (!site) return null;

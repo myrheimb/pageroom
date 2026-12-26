@@ -45,6 +45,7 @@ interface Ask {
   placeholder?: string;
   initial?: string;
   confirm?: string;
+  cancel?: string;
   danger?: boolean;
   resolve: (v: string | boolean | null) => void;
 }
@@ -54,8 +55,8 @@ const useAsk = create<{ current: Ask | null; set: (a: Ask | null) => void }>((se
 export const ask = {
   prompt: (title: string, label: string, placeholder?: string, initial?: string): Promise<string | null> =>
     new Promise((resolve) => useAsk.getState().set({ kind: "prompt", title, label, placeholder, initial, resolve: resolve as Ask["resolve"] })),
-  confirm: (title: string, body: ReactNode, confirm = t.common.continue, danger = false): Promise<boolean> =>
-    new Promise((resolve) => useAsk.getState().set({ kind: "confirm", title, body, confirm, danger, resolve: (v) => resolve(!!v) })),
+  confirm: (title: string, body: ReactNode, confirm = t.common.continue, danger = false, cancel = t.common.cancel): Promise<boolean> =>
+    new Promise((resolve) => useAsk.getState().set({ kind: "confirm", title, body, confirm, cancel, danger, resolve: (v) => resolve(!!v) })),
 };
 
 export function AskHost() {
@@ -74,7 +75,7 @@ export function AskHost() {
       title={current.title}
       actions={
         <>
-          <button className="btn" onClick={() => done(current.kind === "confirm" ? false : null)}>{t.common.cancel}</button>
+          <button className="btn" onClick={() => done(current.kind === "confirm" ? false : null)}>{current.cancel ?? t.common.cancel}</button>
           <button
             className={"btn " + (current.danger ? "danger solid" : "primary")}
             disabled={current.kind === "prompt" && !value.trim()}

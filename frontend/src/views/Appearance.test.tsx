@@ -6,12 +6,20 @@ import { loadSiteFonts, RangeRow } from "./Appearance";
 import { Workspace } from "./Workspace";
 import { api } from "../api";
 import { useStore } from "../store";
+import { AskHost } from "../ui";
 import { t } from "../i18n";
+// Loaded up front, so no test waits on how fast the CSS editor loads.
+import "./CodeEditor";
+
+const events = vi.hoisted(() => new Map<string, () => void>());
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
-  api: Object.fromEntries(["getStyle", "saveStyle", "getChanges", "sync"].map((name) => [name, vi.fn()])),
-  on: () => () => {},
+  api: Object.fromEntries(["getStyle", "saveStyle", "getChanges", "sync", "holdClose", "confirmClose", "showWindow"].map((name) => [name, vi.fn()])),
+  on: (event: string, callback: () => void) => {
+    events.set(event, callback);
+    return () => events.delete(event);
+  },
 }));
 vi.mock("./Media", () => ({ MediaView: () => <div>media-screen</div> }));
 vi.mock("./Preview", () => ({ HugoDownloadPrompt: () => null, PreviewPane: () => null, SitePreview: () => null }));
@@ -92,10 +100,13 @@ describe("saving the style before moving on", () => {
     vi.mocked(api.saveStyle).mockResolvedValue({} as never);
     vi.mocked(api.getChanges).mockResolvedValue([]);
     vi.mocked(api.sync).mockResolvedValue({ state: "up-to-date" } as never);
+    vi.mocked(api.holdClose).mockResolvedValue(undefined);
+    vi.mocked(api.confirmClose).mockResolvedValue(undefined);
+    vi.mocked(api.showWindow).mockResolvedValue(undefined);
     useStore.setState({ site: site as never, view: { kind: "appearance", tab: "style" }, toasts: [], publishOpen: false, flushers: new Set() });
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
-    await act(async () => root.render(<Workspace />));
+    await act(async () => root.render(<><Workspace /><AskHost /></>));
     await wait();
     vi.mocked(api.sync).mockClear();
   });
@@ -161,6 +172,34 @@ describe("saving the style before moving on", () => {
     expect(host.textContent).toContain("publish-dialog");
   });
 
+  const close = async () => {
+    await act(async () => { events.get("app:closing")!(); });
+    await wait();
+  };
+  const answer = (label: string) => click(Array.from(document.querySelectorAll(".dialog button")).find((button) => button.textContent === label));
+
+  it("is saved before closing the app", async () => {
+    const release = holdSave();
+    await pickColor("#aa0000");
+    await close();
+    expect(api.saveStyle).toHaveBeenCalledWith(withColor("#aa0000"));
+    expect(api.confirmClose).not.toHaveBeenCalled();
+    await release();
+    expect(api.confirmClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the app open with a question when it can't be saved", async () => {
+    vi.mocked(api.saveStyle).mockRejectedValue({ message: "disk full" });
+    await pickColor("#aa0000");
+    await close();
+    expect(document.body.textContent).toContain(t.workspace.unsavedTitle);
+    await answer(t.workspace.goBack);
+    expect(api.confirmClose).not.toHaveBeenCalled();
+    await close();
+    await answer(t.workspace.closeWithoutSaving);
+    expect(api.confirmClose).toHaveBeenCalledTimes(1);
+  });
+
   describe("custom CSS", () => {
     const rejected = "</style>";
     const withCss = (customCSS: string) => expect.objectContaining({ customCSS });
@@ -178,7 +217,7 @@ describe("saving the style before moving on", () => {
         return {} as never;
       });
       await press(t.appearance.customCss);
-      await vi.waitFor(() => expect(host.querySelector(".cm-editor")).not.toBeNull());
+      await vi.waitFor(() => expect(host.querySelector(".cm-editor")).not.toBeNull(), { timeout: 8_000 });
     });
 
     it.each([

@@ -148,6 +148,7 @@ export const GetStyle: Handler<"GetStyle"> = async () => ({
 });
 export const SaveStyle: Handler<"SaveStyle"> = async () => ({ kind: "head-hook", target: "layouts/partials/head.html", supported: true });
 export const ConfirmClose: Handler<"ConfirmClose"> = nothing;
+export const HoldClose: Handler<"HoldClose"> = nothing;
 export const OpenExternal: Handler<"OpenExternal"> = nothing;
 export const StopPreview: Handler<"StopPreview"> = nothing;
 

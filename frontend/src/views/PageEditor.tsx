@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { CheckCircle2, CloudOff, Eye, EyeOff, History, ImagePlus, Loader2, Monitor, MoreHorizontal, PanelRight, Trash2, ExternalLink, RotateCw } from "lucide-react";
 import { api, on, resolveImageRef, siteFileURL, translate, type AppError, type MediaItem, type Page, type TreeNode } from "../api";
 import { useStore, flatPages, findTranslation } from "../store";
@@ -14,7 +14,15 @@ import { t } from "../i18n";
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
 
-export function PageEditor({ path, onPathChange, onDeleted }: { path: string; onPathChange: (p: string) => void; onDeleted: () => void }) {
+export interface PageEditorHandle {
+  path: string;
+  /** Drops unsaved edits, for a page whose file has been deleted. */
+  discard: () => void;
+  /** Reads the page again if something else has rewritten its file. */
+  sync: () => Promise<void>;
+}
+
+export function PageEditor({ ref, path, onPathChange, onRename, onDeleted }: { ref?: Ref<PageEditorHandle>; path: string; onPathChange: (p: string) => void; onRename: (rename: () => Promise<string>) => Promise<void>; onDeleted: () => void }) {
   const { site, refreshChanges, registerFlush, error, setTree } = useStore();
   const [page, setPage] = useState<Page | null>(null);
   const [loadErr, setLoadErr] = useState<AppError | null>(null);
@@ -31,10 +39,12 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
   const [version, setVersion] = useState(0); // bump to remount the editor with fresh content
 
   const editorRef = useRef<BlockEditorHandle>(null);
+  const root = useRef<HTMLDivElement>(null);
   const pending = useRef<{ set: Record<string, any>; del: Set<string>; body: boolean }>({ set: {}, del: new Set(), body: false });
   const base = useRef("");
   const timer = useRef<number | undefined>(undefined);
-  const saving = useRef<Promise<void> | null>(null);
+  const saving = useRef<Promise<boolean> | null>(null);
+  const unsaved = () => pending.current.body || Object.keys(pending.current.set).length > 0 || pending.current.del.size > 0;
 
   const load = useCallback(async () => {
     try {
@@ -47,6 +57,8 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
       setState("saved");
       setVersion((v) => v + 1);
     } catch (e) {
+      // With no editor left there is nothing to save, and keeping the edits would block leaving.
+      pending.current = { set: {}, del: new Set(), body: false };
       setLoadErr(e as AppError);
     }
   }, [path]);
@@ -54,9 +66,9 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
 
   const save = useCallback(async (force = false) => {
     window.clearTimeout(timer.current);
-    if (saving.current) await saving.current;
+    while (saving.current) await saving.current;
     const p = pending.current;
-    if (!force && !p.body && !Object.keys(p.set).length && !p.del.size) return;
+    if (!force && !unsaved()) return true;
     const req = {
       path,
       baseHash: base.current,
@@ -72,11 +84,12 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
         const np = await api.savePage(req);
         base.current = np.hash;
         setPage((old) => (old ? { ...np, body: old.body } : np));
-        setState(pending.current.body || Object.keys(pending.current.set).length ? "dirty" : "saved");
+        setState(unsaved() ? "dirty" : "saved");
         setSavedAt(Date.now());
         setPreviewTick((t) => t + 1);
         refreshChanges();
         if ("title" in req.set || "draft" in req.set || "weight" in req.set || "date" in req.set) api.getTree().then(setTree).catch(() => {});
+        return true;
       } catch (e) {
         // put the edits back so nothing is lost
         pending.current.body ||= req.body !== undefined;
@@ -84,12 +97,34 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
         req.delete.forEach((k) => pending.current.del.add(k));
         if ((e as AppError).code === "changed-on-disk") setConflict(true);
         else { setState("error"); error(e, t.pageEditor.couldntSave); }
+        return false;
       }
     })();
     saving.current = run;
-    await run;
-    saving.current = null;
+    try {
+      return await run;
+    } finally {
+      saving.current = null;
+    }
   }, [path]);
+
+  // Also saves what is typed while a save is running.
+  const flush = useCallback(async () => {
+    do {
+      if (!(await save())) return false;
+    } while (unsaved() || saving.current); // another caller may have started saving the rest
+    return true;
+  }, [save]);
+
+  const discard = useCallback(() => {
+    window.clearTimeout(timer.current);
+    pending.current = { set: {}, del: new Set(), body: false };
+  }, []);
+  const sync = useCallback(async () => {
+    const hash = await api.getPage(path).then((p) => p.hash, () => "");
+    if (hash !== base.current && !unsaved()) await load();
+  }, [path, load]);
+  useImperativeHandle(ref, () => ({ path, discard, sync }), [path, discard, sync]);
 
   const schedule = useCallback(() => {
     setState("dirty");
@@ -98,7 +133,7 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
   }, [save]);
 
   // Make sure typing is saved before syncing/publishing/switching pages.
-  useEffect(() => registerFlush(() => save()), [save]);
+  useEffect(() => registerFlush(flush), [flush]);
   useEffect(() => () => { void save(); }, [save]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -150,14 +185,19 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
 
   useEffect(() => on("files:dropped", async (paths: string[]) => {
     const imgs = paths.filter((p) => /\.(jpe?g|png|gif|webp|svg)$/i.test(p));
-    if (!imgs.length) return;
+    // An open image picker takes the drop.
+    if (picker || !imgs.length) return;
+    // The page takes no changes while it is being moved, and none after it has been left. A page with a format problem has no editor.
+    const closed = () => !editorRef.current || !!root.current?.closest("[inert]");
+    const notAdded = (name: string) => useStore.getState().toast({ kind: "error", title: t.pageEditor.couldntAdd(name) });
+    if (closed()) return imgs.forEach((file) => notAdded(file.split(/[/\\]/).pop()!));
     try {
       const out = await api.importMedia(imgs, path);
-      out.imported?.forEach((r) => editorRef.current?.insertImage(r.page === path || !r.page ? r.ref : refFor(r)));
+      out.imported?.forEach((r) => (closed() ? notAdded(r.name) : editorRef.current?.insertImage(r.page === path || !r.page ? r.ref : refFor(r))));
       out.failed?.forEach((f) => error(translate({ code: f.code ?? "invalid", message: f.message }), t.pageEditor.couldntAdd(f.name)));
-      if (out.imported?.some((r) => r.stripped)) useStore.getState().toast({ kind: "info", title: t.pageEditor.imageAdded, body: t.pageEditor.privacyStripped });
+      if (!closed() && out.imported?.some((r) => r.stripped)) useStore.getState().toast({ kind: "info", title: t.pageEditor.imageAdded, body: t.pageEditor.privacyStripped });
     } catch (e) { error(e); }
-  }), [path, refFor]);
+  }), [path, refFor, picker]);
 
   const pasteImage = async (file: File) => {
     const buf = await file.arrayBuffer();
@@ -173,7 +213,7 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
   const repeatFields = page ? scopedFields(site?.info.prefs.fields ?? [], page.path).filter((f) => f.type === "repeat") : [];
   const current = tree ? findTranslation(tree, path) : undefined;
   const addLanguage = async (language: string) => {
-    await save();
+    if (!(await flush())) return;
     try { onPathChange(await api.addTranslation(path, language)); } catch (e) { error(e, t.pageEditor.couldntAddLanguage(language)); }
   };
 
@@ -184,7 +224,7 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
   if (!page) return <div className="empty"><Spinner /></div>;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div ref={root} style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <div className="editor-toolbar">
         <SaveIndicator state={state} savedAt={savedAt} onRetry={() => save()} />
         {languages.length > 1 && current && (
@@ -206,7 +246,7 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
           <button className={!preview ? "on" : ""} onClick={() => setPreview(false)}>{t.pageEditor.write}</button>
           <button className={preview ? "on" : ""} onClick={async () => { await save(); setPreview(true); }}><Monitor size={13} /> {t.pageEditor.preview}</button>
         </div>
-        <Tip label={t.pageEditor.pageHistory}><button className="btn ghost icon sm" onClick={async () => { await save(); setHistory(true); }} aria-label={t.pageEditor.history}><History size={16} /></button></Tip>
+        <Tip label={t.pageEditor.pageHistory}><button className="btn ghost icon sm" onClick={async () => { if (await flush()) setHistory(true); }} aria-label={t.pageEditor.history}><History size={16} /></button></Tip>
         <Tip label={side ? t.pageEditor.hideSettings : t.pageEditor.showSettings}><button className={"btn ghost icon sm"} onClick={() => setSide(!side)} aria-label={t.pageEditor.toggleSettings}><PanelRight size={16} /></button></Tip>
         <Menu
           trigger={<button className="btn ghost icon sm" aria-label={t.common.more}><MoreHorizontal size={16} /></button>}
@@ -218,7 +258,7 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
               label: t.pageEditor.deletePage, icon: <Trash2 size={14} />, danger: true,
               run: async () => {
                 if (!(await ask.confirm(title ? t.pageEditor.deleteTitle(title) : t.pageEditor.deleteUntitled, t.pageEditor.deleteBody, t.common.delete, true))) return;
-                try { window.clearTimeout(timer.current); pending.current = { set: {}, del: new Set(), body: false }; await api.deletePage(path); onDeleted(); } catch (e) { error(e); }
+                try { await flush(); await api.deletePage(path); discard(); onDeleted(); } catch (e) { error(e); }
               },
             },
           ]}
@@ -274,7 +314,7 @@ export function PageEditor({ path, onPathChange, onDeleted }: { path: string; on
         {preview ? (
           <PreviewPane pageURL={url} tick={previewTick} />
         ) : side ? (
-          <PageSettings page={page} fields={fields} setField={setField} resolveImage={resolveImage} pickImage={pickImage} onRenamed={onPathChange} save={save} />
+          <PageSettings page={page} fields={fields} setField={setField} resolveImage={resolveImage} pickImage={pickImage} onRename={onRename} />
         ) : null}
       </div>
 

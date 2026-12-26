@@ -34,7 +34,7 @@ async function mount(languages: string[], selected?: string) {
   const onOpen = vi.fn();
   const host = document.createElement("div");
   await act(async () =>
-    createRoot(host).render(<PageTree tree={tree} selected={selected} languages={languages} changed={new Set()} onOpen={onOpen} onChanged={() => {}} labelFor={(s) => s.title} />),
+    createRoot(host).render(<PageTree tree={tree} selected={selected} languages={languages} changed={new Set()} onOpen={onOpen} onChanged={() => {}} onDeleted={() => {}} onMove={async () => {}} labelFor={(s) => s.title} />),
   );
   return { host, onOpen };
 }

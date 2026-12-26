@@ -138,7 +138,7 @@ describe("repeat field in the side panel", () => {
     const page = { path: "content/solution.md", url: "/solution/", isSection: false, fields: {}, keys: [], body: "", hash: "" };
     await act(async () =>
       createRoot(host).render(
-        <PageSettings page={page as never} fields={{ steps }} setField={() => {}} resolveImage={() => null} pickImage={async () => null} onRenamed={() => {}} save={async () => {}} />,
+        <PageSettings page={page as never} fields={{ steps }} setField={() => {}} resolveImage={() => null} pickImage={async () => null} onRename={async () => {}} />,
       ),
     );
     expect(host.textContent).not.toContain("Steps");

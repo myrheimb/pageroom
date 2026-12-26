@@ -12,14 +12,13 @@ interface Props {
   setField: (k: string, v: any) => void;
   resolveImage: (src: string) => string | null;
   pickImage: () => Promise<{ ref: string; alt?: string } | null>;
-  onRenamed: (newPath: string) => void;
-  save: () => Promise<void>;
+  onRename: (rename: () => Promise<string>) => Promise<void>;
 }
 
 // Keys with their own controls, hidden from "Other settings".
 const handled = new Set(["title", "draft", "date", "description", "summary", "image", "imageAlt", "tags", "categories", "weight", "slug", "url", "aliases", "menus", "menu", "lastmod", "publishDate"]);
 
-export function PageSettings({ page, fields, setField, resolveImage, pickImage, onRenamed, save }: Props) {
+export function PageSettings({ page, fields, setField, resolveImage, pickImage, onRename }: Props) {
   const site = useStore((s) => s.site);
   const error = useStore((s) => s.error);
   const [more, setMore] = useState(false);
@@ -73,7 +72,7 @@ export function PageSettings({ page, fields, setField, resolveImage, pickImage, 
               const cur = page.url.replace(/\/$/, "").split("/").pop() ?? "";
               const slug = await ask.prompt(t.pageSettings.changeAddressTitle, t.pageSettings.newAddress, "my-page", cur);
               if (!slug || slug === cur) return;
-              try { await save(); onRenamed(await api.renameSlug(page.path, slug)); } catch (e) { error(e); }
+              try { await onRename(() => api.renameSlug(page.path, slug)); } catch (e) { error(e); }
             }}><Pencil size={12} /> {t.pageSettings.change}</button>
           )}
         </div>

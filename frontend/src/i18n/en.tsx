@@ -88,6 +88,10 @@ export const en = {
     keepMyChoices: "Keep my choices",
     allSorted: "All sorted",
     allSortedBody: "Your changes and your team's are combined.",
+    unsavedTitle: "Some changes aren't saved",
+    unsavedBody: "If you close Pageroom now, those changes will be lost.",
+    goBack: "Go back",
+    closeWithoutSaving: "Close without saving",
   },
 
   dashboard: {

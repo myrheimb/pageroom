@@ -101,7 +101,8 @@ export function CloneSite(remoteURL: string, folderName: string): $CancellablePr
 }
 
 /**
- * ConfirmClose is called by the UI once pending edits are saved.
+ * ConfirmClose is called by the UI once pending edits are saved, or once the
+ * person chooses to close without saving them.
  */
 export function ConfirmClose(): $CancellablePromise<void> {
     return $Call.ByID(1944107213);
@@ -245,6 +246,14 @@ export function GetWelcome(): $CancellablePromise<$models.Welcome> {
 
 export function History(path: string): $CancellablePromise<gitsync$0.Revision[] | null> {
     return $Call.ByID(1598365127, path);
+}
+
+/**
+ * HoldClose is called by the UI when it starts on a close request, so that a
+ * slow save or an open question isn't cut off.
+ */
+export function HoldClose(): $CancellablePromise<void> {
+    return $Call.ByID(903017700);
 }
 
 /**

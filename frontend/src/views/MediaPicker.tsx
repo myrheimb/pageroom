@@ -22,6 +22,7 @@ export function MediaPicker({ page, onPick, onClose, refFor }: { page: string; o
     try {
       const out = await api.importMedia(paths, page);
       out.failed?.forEach((f) => error(translate({ code: f.code ?? "invalid", message: f.message }), t.pageEditor.couldntAdd(f.name)));
+      if (out.imported?.some((picture) => picture.stripped)) useStore.getState().toast({ kind: "info", title: t.pageEditor.imageAdded, body: t.pageEditor.privacyStripped });
       await load();
       const first = out.imported?.[0];
       if (first) setSel(first);

@@ -1,6 +1,6 @@
 // Typed access to the Go backend. Every call goes through `call` so errors
 // arrive as { code, message } objects written for people.
-import { Events } from "@wailsio/runtime";
+import { Events, Window } from "@wailsio/runtime";
 import * as Go from "../bindings/github.com/myrheimb/pageroom/internal/app/app";
 import { t } from "./i18n";
 
@@ -204,7 +204,9 @@ export const api = {
   importWordPress: (path: string, images: boolean, allowLocalHost: boolean) => call<WPReport>(g.ImportWordPress(path, images, allowLocalHost)),
   createSiteFromWordPress: (path: string, images: boolean, allowLocalHost: boolean) => call<{ site: SiteState; report: WPReport }>(g.CreateSiteFromWordPress(path, images, allowLocalHost)),
 
+  holdClose: () => call<void>(g.HoldClose()),
   confirmClose: () => call<void>(g.ConfirmClose()),
+  showWindow: () => Window.UnMinimise().then(() => Window.Focus()),
 
   downloadHugo: () => call<void>(g.DownloadHugo()),
   startPreview: () => call<PreviewState>(g.StartPreview()),

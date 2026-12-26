@@ -5,7 +5,7 @@ import {
 import { api, on, type Conflict } from "../api";
 import { countPages, useStore, type View } from "../store";
 import { t } from "../i18n";
-import { Menu, Spinner, Tip, timeAgo } from "../ui";
+import { ask, Menu, Spinner, Tip, timeAgo } from "../ui";
 import { PublishDialog, ConflictResolver } from "../dialogs/Publish";
 import { ImportReport } from "../dialogs/WordPress";
 import { Dashboard } from "./Dashboard";
@@ -55,7 +55,7 @@ export function Workspace() {
   useEffect(() => {
     refreshChanges();
     sync(true);
-    const t = setInterval(() => sync(true), SYNC_EVERY_MS);
+    const interval = setInterval(() => sync(true), SYNC_EVERY_MS);
     const onFocus = () => { refreshChanges(); };
     window.addEventListener("focus", onFocus);
     const offFiles = on("site:files-changed", async () => {
@@ -63,8 +63,15 @@ export function Workspace() {
       refreshChanges();
     });
     const offPrefs = on("site:prefs-changed", refresh);
-    const offClose = on("app:closing", async () => { await flushAll(); api.confirmClose(); });
-    return () => { clearInterval(t); window.removeEventListener("focus", onFocus); offFiles(); offPrefs(); offClose(); };
+    const offClose = on("app:closing", async () => {
+      api.holdClose();
+      if (!(await flushAll())) {
+        api.showWindow();
+        if (!(await ask.confirm(t.workspace.unsavedTitle, t.workspace.unsavedBody, t.workspace.closeWithoutSaving, true, t.workspace.goBack))) return;
+      }
+      api.confirmClose();
+    });
+    return () => { clearInterval(interval); window.removeEventListener("focus", onFocus); offFiles(); offPrefs(); offClose(); };
   }, []);
 
   if (!site) return null;
@@ -109,7 +116,7 @@ export function Workspace() {
             { label: t.workspace.showSiteFolder, icon: <FolderOpen size={14} />, run: () => api.revealSite() },
             ...(liveURL ? [{ label: t.workspace.visitLiveSite, icon: <ExternalLink size={14} />, run: () => api.openExternal(liveURL) }] : []),
             { separator: true },
-            { label: t.workspace.switchSite, icon: <LogOut size={14} />, run: async () => { await flushAll(); await api.stopPreview().catch(() => {}); useStore.getState().setSite(null); } },
+            { label: t.workspace.switchSite, icon: <LogOut size={14} />, run: async () => { if (!(await flushAll())) return; await api.stopPreview().catch(() => {}); useStore.getState().setSite(null); } },
           ]}
         />
         <nav className="nav" aria-label={t.workspace.mainNavigation}>
@@ -157,7 +164,7 @@ export function Workspace() {
           {liveURL && <button className="btn" onClick={() => api.openExternal(liveURL)}><ExternalLink size={15} /> {t.workspace.liveSite}</button>}
           <button className="btn" onClick={async () => { await flushAll(); setSitePreview(true); }}><Monitor size={15} /> {t.workspace.previewSite}</button>
           {site.git.remote || site.git.direct ? (
-            <button className="btn primary" onClick={async () => { await flushAll(); set({ publishOpen: true }); }}>
+            <button className="btn primary" onClick={async () => { if (await flushAll()) set({ publishOpen: true }); }}>
               <Rocket size={15} /> {t.workspace.publish} {changes.length > 0 && <span className="badge">{changes.length}</span>}
             </button>
           ) : (

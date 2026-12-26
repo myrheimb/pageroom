@@ -1,7 +1,9 @@
 import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
+import type { Editor } from "@tiptap/core";
 import { describe, expect, it, vi } from "vitest";
 import { BlockEditor, type BlockEditorHandle } from "./BlockEditor";
+import { setLanguage, t } from "../i18n";
 
 vi.stubGlobal("requestAnimationFrame", () => 0);
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -47,5 +49,33 @@ describe("opening a page", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     expect(onChange).toHaveBeenCalled();
+  });
+});
+
+describe.each(["en", "ja"])("the block menu in %s", (language) => {
+  /** Types on an empty page and returns the names in the block menu, in order. */
+  const menu = async (typed: string) => {
+    setLanguage(language);
+    const { host } = await mount("");
+    const { editor } = host.querySelector(".prose-editor") as HTMLElement & { editor: Editor };
+    await act(async () => {
+      editor.commands.insertContent(typed);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    const names = Array.from(document.querySelectorAll(".slash .s-name"), (name) => name.textContent);
+    await act(async () => {
+      editor.commands.clearContent();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    return names;
+  };
+
+  it("lists Button first for /button", async () => {
+    expect((await menu("/button"))[0]).toBe(t.slash.button);
+  });
+
+  it("lists blocks found by their name before those found by their description", async () => {
+    // The banner comes before the button in the menu, and only its description has the word.
+    expect(await menu(language === "en" ? "/button" : "/ボタン")).toEqual([t.slash.button, t.slash.hero]);
   });
 });

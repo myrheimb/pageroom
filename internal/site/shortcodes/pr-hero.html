@@ -4,7 +4,7 @@
 .pr-hero-text > :first-child { margin-top: 0; }
 .pr-hero-text > :last-child { margin-bottom: 0; }
 .pr-hero-text .pr-button { margin-top: 1rem; }
-.pr-hero .pr-button { display: inline-block; box-sizing: border-box; max-width: 100%; padding: .65em 1.3em; border-radius: .5em; background: var(--pr-primary, #2563eb); color: #fff; font-weight: 600; line-height: 1.3; text-align: center; text-decoration: none; }
+.pr-hero .pr-button { display: inline-block; box-sizing: border-box; max-width: 100%; padding: .65em 1.3em; border-radius: .5em; background: var(--pr-accent, var(--pr-primary, #2563eb)); color: var(--pr-on-accent, #fff); font-weight: 600; line-height: 1.3; text-align: center; text-decoration: none; }
 .pr-hero img { display: block; max-width: 100%; height: auto; border-radius: .75rem; }
 </style>
 <section class="pr-hero"{{ with .Get "align" }} style="text-align: {{ . }}"{{ end }}>

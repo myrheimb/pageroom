@@ -43,7 +43,7 @@ p, li { text-wrap: pretty; }
 .skip-link { position: absolute; left: 1rem; top: .75rem; z-index: 30; background: var(--pr-accent); color: var(--pr-on-accent); padding: .5rem .9rem; border-radius: 999px; font-weight: 600; text-decoration: none; translate: 0 -300%; }
 .skip-link:focus { translate: 0 0; }
 
-.site-header { position: sticky; top: 0; z-index: 20; background: color-mix(in oklch, var(--pr-bg) 78%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom: 1px solid color-mix(in oklch, var(--pr-line) 70%, transparent); }
+.site-header { position: sticky; top: 0; z-index: 20; background: color-mix(in oklab, var(--pr-bg) 78%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom: 1px solid color-mix(in oklab, var(--pr-line) 70%, transparent); }
 .site-header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: .8rem; padding-bottom: .8rem; max-width: 72rem; }
 .brand { display: flex; align-items: center; gap: .6rem; font-family: var(--pr-heading-font); font-size: 1.1rem; font-weight: 700; color: var(--pr-heading); text-decoration: none; letter-spacing: -.02em; }
 .brand img { height: 2rem; width: auto; }

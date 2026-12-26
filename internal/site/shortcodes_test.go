@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/myrheimb/pageroom/internal/browsertest"
 	"github.com/myrheimb/pageroom/internal/site"
 	"github.com/myrheimb/pageroom/internal/starter"
 )
@@ -530,67 +531,14 @@ func TestAddShortcodeKeepsExistingTemplate(t *testing.T) {
 	}
 }
 
-func findBrowser() string {
-	if root := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); root != "" {
-		if matches, _ := filepath.Glob(filepath.Join(root, "chromium_headless_shell-*", "*", "chrome-headless-shell")); len(matches) > 0 {
-			return matches[0]
-		}
-	}
-	for _, name := range []string{"chrome-headless-shell", "chromium", "google-chrome", "chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
-	}
-	return ""
-}
-
 const phoneProbe = `<script>document.documentElement.dataset.probe = document.documentElement.scrollWidth + "/" + document.documentElement.clientWidth + "/" + window.innerWidth + "/" + Array.from(document.querySelectorAll(".pr-column")).every((column, index, all) => index === 0 || column.offsetTop > all[index - 1].offsetTop)</script>`
 
 const desktopProbe = `<script>const wide = document.querySelector(".pr-columns-2-1").children; const three = document.querySelector(".pr-columns-1-1-1").children; document.documentElement.dataset.probe = (Math.round(wide[0].offsetWidth / wide[1].offsetWidth) === 2) + "/" + (wide[1].getBoundingClientRect().top > wide[0].getBoundingClientRect().top && wide[1].getBoundingClientRect().bottom === wide[0].getBoundingClientRect().bottom) + "/" + (three[0].offsetTop === three[2].offsetTop && three[0].offsetLeft < three[1].offsetLeft && three[1].offsetLeft < three[2].offsetLeft)</script>`
 
-func requireBrowser(t *testing.T) string {
-	t.Helper()
-	browser := findBrowser()
-	if browser == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatal("no Chromium or Chrome installed")
-		}
-		t.Skip("no Chromium or Chrome installed")
-	}
-	return browser
-}
-
 func probeBlocks(t *testing.T, theme, windowSize, probe string) []byte {
 	t.Helper()
-	requireBrowser(t)
-	return probePage(t, buildBlocksSite(t, theme, "HUGO_RELATIVEURLS=true"), windowSize, probe)
-}
-
-func probePage(t *testing.T, page, windowSize, probe string) []byte {
-	t.Helper()
-	browser := requireBrowser(t)
-	raw, err := os.ReadFile(page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(page, append(raw, probe...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// chrome-headless-shell honours --window-size=360,800 exactly, unlike the full
-	// Chromium whose headless window stays at about 500px wide. --single-process
-	// is what lets it start inside the Claude Code sandbox, and HUGO_RELATIVEURLS
-	// lets the built page load its CSS from file://.
-	args := []string{"--no-sandbox", "--single-process", "--disable-gpu", "--user-data-dir=" + t.TempDir(), "--window-size=" + windowSize, "--dump-dom", "file://" + page}
-	if filepath.Base(browser) != "chrome-headless-shell" {
-		args = append([]string{"--headless=new"}, args...)
-	}
-	out, err := exec.Command(browser, args...).CombinedOutput()
-	// A single-process browser sometimes crashes while shutting down, after it has printed the whole page.
-	if err != nil && !strings.Contains(string(out), "</html>") {
-		t.Fatalf("browser: %v\n%s", err, out)
-	}
-	return out
+	browsertest.Require(t)
+	return browsertest.Probe(t, buildBlocksSite(t, theme, "HUGO_RELATIVEURLS=true"), windowSize, probe)
 }
 
 func TestHomeCardsDoNotScrollSideways(t *testing.T) {
@@ -603,9 +551,9 @@ func TestHomeCardsDoNotScrollSideways(t *testing.T) {
 	for _, theme := range starterThemes {
 		for _, windowSize := range []string{"360,800", "1200,800"} {
 			t.Run(theme+"/"+windowSize, func(t *testing.T) {
-				requireBrowser(t)
+				browsertest.Require(t)
 				public := buildThemedPages(t, theme, pages, "HUGO_RELATIVEURLS=true")
-				out := probePage(t, filepath.Join(public, "index.html"), windowSize, phoneProbe)
+				out := browsertest.Probe(t, filepath.Join(public, "index.html"), windowSize, phoneProbe)
 				match := regexp.MustCompile(`data-probe="(\d+)/(\d+)/(\d+)/`).FindSubmatch(out)
 				if match == nil {
 					t.Fatalf("no probe result in\n%s", out)

@@ -5,10 +5,12 @@ package appearance
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -180,9 +182,148 @@ func (t Tokens) Validate() error {
 	return nil
 }
 
+// luminance is the WCAG relative luminance of a validated color. Alpha is
+// ignored.
+func luminance(color string) float64 {
+	hex := color[1:]
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	var red, green, blue uint8
+	_, _ = fmt.Sscanf(hex, "%02x%02x%02x", &red, &green, &blue)
+	return 0.2126*linear(float64(red)/255) + 0.7152*linear(float64(green)/255) + 0.0722*linear(float64(blue)/255)
+}
+
+// linear undoes the sRGB gamma of a channel between 0 and 1.
+func linear(channel float64) float64 {
+	if channel <= 0.04045 {
+		return channel / 12.92
+	}
+	return math.Pow((channel+0.055)/1.055, 2.4)
+}
+
+// gamma is the inverse of linear.
+func gamma(value float64) float64 {
+	if value <= 0.0031308 {
+		return value * 12.92
+	}
+	return 1.055*math.Pow(value, 1/2.4) - 0.055
+}
+
+// isDark reports whether white reads better than black on a validated color.
+func isDark(color string) bool {
+	// The luminance at which black and white contrast equally.
+	return luminance(color) < 0.179
+}
+
+// isMidTone reports whether a background is too close in lightness to any
+// theme's own text color, light or dark, for it to contrast 4.5 to 1.
+func isMidTone(color string) bool {
+	value := luminance(color)
+	return value > 0.12 && value < 0.33
+}
+
+// linkLimit is the oklch lightness a link may have at most on a light
+// background, or must have at least on a dark one, to contrast 4.5 to 1.
+func linkLimit(background string) float64 {
+	// The cube root of a grey's luminance is its oklch lightness. Colors of the
+	// same lightness differ a little in luminance, hence the margins. The light
+	// one is larger, since the browser clips a saturated green or cyan that dark
+	// to a lighter color.
+	if isDark(background) {
+		return min(1, math.Cbrt(4.5*(luminance(background)+0.05)-0.05)+0.03)
+	}
+	return math.Cbrt((luminance(background)+0.05)/4.5-0.05) - 0.06
+}
+
+// outlineLimit is linkLimit for a focus outline, which has to contrast 3 to 1.
+// It allows for Soft's outline, which lets 40% of the background through. The
+// margin also covers the Banner block, which tints the page behind its button.
+func outlineLimit(background string) float64 {
+	value, margin := luminance(background), 0.08
+	target := 3*(value+0.05) - 0.05
+	if !isDark(background) {
+		target, margin = (value+0.05)/3-0.05, -margin
+	}
+	channel := (gamma(target) - 0.4*gamma(value)) / 0.6
+	return min(1, max(0, math.Cbrt(linear(max(0, channel)))+margin))
+}
+
+// colorScheme is the light or dark mode the chosen colors were picked for, or
+// "" when they leave the visitor's mode alone.
+func (t Tokens) colorScheme() string {
+	if t.Background != "" {
+		if isDark(t.Background) {
+			return "dark"
+		}
+		return "light"
+	}
+	if text := cmp.Or(t.Text, t.Heading); text != "" {
+		if isDark(text) {
+			return "light"
+		}
+		return "dark"
+	}
+	return ""
+}
+
+// The starter themes' dark versions of the main color read on a background that
+// needs at most this lightness. They are lighter than this, but the browser
+// clips a saturated red or blue to a darker color.
+const themeDarkest = 0.65
+
+// withMidToneColors chooses black or white for the text and heading colors that
+// a mid-tone background leaves unchosen.
+func (t Tokens) withMidToneColors() Tokens {
+	if t.Background == "" || !isMidTone(t.Background) {
+		return t
+	}
+	readable := "#000"
+	if isDark(t.Background) {
+		readable = "#fff"
+	}
+	t.Text, t.Heading = cmp.Or(t.Text, readable), cmp.Or(t.Heading, readable)
+	return t
+}
+
+// linkColors gives the oklch lightness a link may have at most in light mode
+// and must have at least in dark mode, and the chroma it may have in each.
+// Without a chosen background, the theme's dark version is left as it is.
+func (t Tokens) linkColors() (lightest, darkest float64, lightChroma, darkChroma string) {
+	lightest, lightChroma, darkChroma = 0.49, "c", "c"
+	if t.Background == "" {
+		return
+	}
+	if isDark(t.Background) {
+		darkest = linkLimit(t.Background)
+	} else {
+		lightest = min(lightest, linkLimit(t.Background))
+	}
+	// A color that light or dark has to lose chroma, or the browser clips it to
+	// one that contrasts less.
+	switch {
+	case darkest > 0.72:
+		darkChroma = "min(c, .08)"
+	case darkest > themeDarkest:
+		darkChroma = "min(c, .13)"
+	}
+	if lightest < 0.35 {
+		lightChroma = "min(c, .13)"
+	}
+	// A mid-tone leaves no room for a tint. Only grey is sure to read on it.
+	if isMidTone(t.Background) {
+		lightChroma, darkChroma = "0", "0"
+	}
+	return
+}
+
+// relativeColors guards the rules that older browsers would get wrong.
+const relativeColors = "@supports (color: oklch(from red l c h)) and (color: light-dark(red, red))"
+
 // CSS renders the tokens. Only chosen values produce rules, so an untouched
 // Style panel leaves the theme exactly as designed.
 func (t Tokens) CSS() string {
+	t = t.withMidToneColors()
 	var vars, rules []string
 	add := func(v, val string) {
 		if val != "" {
@@ -198,8 +339,27 @@ func (t Tokens) CSS() string {
 	if len(vars) == 0 && t.FontSize == 0 && t.ContentWidth == 0 && t.Radius < 0 {
 		return ""
 	}
+	if scheme := t.colorScheme(); scheme != "" {
+		// Screen only, so themes can still print in light mode.
+		rules = append(rules, fmt.Sprintf("@media screen { :root { color-scheme: %s; } }", scheme))
+	}
 	if t.Background != "" {
 		rules = append(rules, "body { background-color: var(--pr-bg); }")
+	}
+	lightest, darkest, lightChroma, darkChroma := t.linkColors()
+	// Without a chosen main color, a starter theme picks its own versions of its
+	// color, and they don't all read on a chosen background.
+	accent := ""
+	switch {
+	case t.Background == "" || t.Primary != "":
+	case !isDark(t.Background):
+		accent = fmt.Sprintf("min(l, %.3f) %s", lightest, lightChroma)
+	case darkest > themeDarkest:
+		accent = fmt.Sprintf("max(l, %.3f) %s", darkest, darkChroma)
+	}
+	if accent != "" {
+		// Screen only, since the label color in print is the one for light mode.
+		rules = append(rules, "@media screen { "+relativeColors+" { :root { --pr-accent: oklch(from var(--pr-primary) "+accent+" h); } } }")
 	}
 	if t.Text != "" {
 		rules = append(rules, "body { color: var(--pr-text); }")
@@ -216,10 +376,49 @@ func (t Tokens) CSS() string {
 	if t.Heading != "" {
 		rules = append(rules, "h1, h2, h3, h4, h5, h6 { color: var(--pr-heading); }")
 	}
+	// A version of the accent that is light or dark enough for the page.
+	readable := func(lightest, darkest float64) string {
+		return fmt.Sprintf("light-dark(oklch(from var(--pr-accent) min(l, %.3f) %s h), oklch(from var(--pr-accent) max(l, %.3f) %s h))", lightest, lightChroma, darkest, darkChroma)
+	}
 	if t.Primary != "" {
+		// The hover shade moves away from the label color, so it stays readable.
+		label, away := "#000", "#fff"
+		if isDark(t.Primary) {
+			label, away = "#fff", "#000"
+		}
+		// --pr-accent is a theme's own light and dark version of the main color.
+		// On buttons it is the main color itself, so the label color fits.
 		rules = append(rules,
-			"a, a:visited { color: var(--pr-primary); }",
-			"button, .button, .btn, input[type=submit] { background-color: var(--pr-primary); border-color: var(--pr-primary); }")
+			"a, a:visited { color: var(--pr-accent, var(--pr-primary)); }",
+			// Some themes' versions are too light or too dark to read. --pr-link
+			// stays unset without --pr-accent, so other themes get the main color.
+			relativeColors+" { a, a:visited { --pr-link: "+readable(lightest, darkest)+"; color: var(--pr-link, var(--pr-primary)); } }",
+			fmt.Sprintf("button, .button, .btn, .pr-button, input[type=submit] { --pr-accent: var(--pr-primary); --pr-on-accent: %s; }", label),
+			// A button with a class may be an icon or a transparent toggle. The
+			// contact form styles its button further down the page, so it takes
+			// the longer selector to win.
+			"button:not([class]), .button, .btn, input[type=submit], form.contact-form button { background-color: var(--pr-primary); border-color: var(--pr-primary); color: var(--pr-on-accent); }",
+			".button:visited, .btn:visited { color: var(--pr-on-accent); }",
+			".skip-link:visited { color: var(--pr-on-accent, var(--pr-primary)); }",
+			// Pageroom's Button brightens itself from a style further down the page.
+			"a.pr-button:hover, a.pr-button:focus-visible { filter: none; }",
+			// It takes its background from the accent, which changes on focus.
+			"a.pr-button:focus-visible { background-color: var(--pr-primary); }",
+			fmt.Sprintf("button:not([class]):hover, .button:hover, .btn:hover, a.pr-button:hover, input[type=submit]:hover { background-color: color-mix(in oklab, var(--pr-primary) 85%%, %s) !important; border-color: color-mix(in oklab, var(--pr-primary) 85%%, %s) !important; color: var(--pr-on-accent) !important; }", away, away))
+	}
+	if t.Primary != "" || t.Background != "" {
+		// The starter themes outline a focused button with their accent, which can
+		// vanish against the page. Changing the accent instead of the outline
+		// leaves the outlines of themes without it alone.
+		outlineLightest, outlineDarkest := outlineLimit("#ffffff"), 0.0
+		switch {
+		case t.Background == "":
+		case isDark(t.Background):
+			outlineDarkest = outlineLimit(t.Background)
+		default:
+			outlineLightest = outlineLimit(t.Background)
+		}
+		rules = append(rules, relativeColors+" { :root { --pr-ring: "+readable(outlineLightest, outlineDarkest)+"; } button:focus-visible, .button:focus-visible, .btn:focus-visible, .pr-button:focus-visible, input[type=submit]:focus-visible { --pr-accent: var(--pr-ring); } }")
 	}
 	if t.Radius >= 0 {
 		rules = append(rules, fmt.Sprintf("button, .button, .btn, input, textarea, select, img { border-radius: %dpx; }", t.Radius))

@@ -74,7 +74,7 @@ export function slashItems(h: SlashHooks): SlashItem[] {
       run: pageBlock("columns", () => ({ type: "prColumns", content: [0, 1].map(() => ({ type: "prColumn", content: [{ type: "paragraph" }] })) })),
     },
     {
-      group: t.slash.sections, title: t.slash.button, description: t.slash.buttonHint, keywords: ["cta", "link"], icon: <MousePointerClick size={16} />,
+      group: t.slash.sections, title: t.slash.button, description: t.slash.buttonHint, keywords: ["button", "cta", "link"], icon: <MousePointerClick size={16} />,
       run: pageBlock("button", () => ({ type: "prButton", content: [{ type: "text", text: t.slash.buttonTextPlaceholder }] })),
     },
     {
@@ -134,7 +134,8 @@ export function availableItems(items: SlashItem[], editor: Editor, query: string
 export function filterItems(items: SlashItem[], q: string): SlashItem[] {
   const s = q.toLowerCase().trim();
   if (!s) return items;
-  return items.filter((i) => i.title.toLowerCase().includes(s) || i.keywords?.some((k) => k.includes(s)) || i.description.toLowerCase().includes(s));
+  const named = (item: SlashItem) => item.title.toLowerCase().includes(s) || !!item.keywords?.some((keyword) => keyword.includes(s));
+  return [...items.filter(named), ...items.filter((item) => !named(item) && item.description.toLowerCase().includes(s))];
 }
 
 interface ListRef { onKeyDown: (e: KeyboardEvent) => boolean }

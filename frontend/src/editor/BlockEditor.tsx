@@ -109,9 +109,18 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         if (!files.length) return false;
         event.preventDefault();
         (async () => {
+          // The page takes no changes while it is being moved, and none after it has been left.
+          const closed = () => !view.dom.isConnected || !!view.dom.closest("[inert]");
+          const notAdded = (name: string) => useStore.getState().toast({ kind: "error", title: t.pageEditor.couldntAdd(name) });
           for (const f of files) {
+            if (closed()) { notAdded(f.name); continue; }
             const r = await hooks.current.pasteImage(f);
-            if (r) view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.image.create({ src: r.ref, alt: "" })));
+            if (!r) continue;
+            if (closed()) { notAdded(f.name); continue; }
+
+            // A paste never replaces a selected block. Each pasted picture ends up selected, so the next would replace it.
+            const { selection } = view.state;
+            editor?.commands.insertContentAt(selection instanceof NodeSelection ? selection.to : selection, { type: "image", attrs: { src: r.ref, alt: "" } });
           }
         })();
         return true;
@@ -132,11 +141,9 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     getMarkdown: () => (editor ? htmlToMarkdown(editor.getHTML()) : props.markdown),
     insertImage: (src, alt = "", at) => {
       if (!editor) return;
-      let pos: number | undefined;
-      if (at) pos = editor.view.posAtCoords({ left: at.x, top: at.y })?.pos;
-      const chain = editor.chain().focus();
-      if (pos != null) chain.insertContentAt(pos, { type: "image", attrs: { src, alt } }).run();
-      else chain.insertContent({ type: "image", attrs: { src, alt } }).run();
+      // After the selection, never over it. A selected picture would otherwise be replaced, also by the next one of the same drop.
+      const pos = (at && editor.view.posAtCoords({ left: at.x, top: at.y })?.pos) ?? editor.state.selection.to;
+      editor.chain().focus().insertContentAt(pos, { type: "image", attrs: { src, alt } }).run();
     },
     focus: () => editor?.commands.focus(),
   }), [editor, props.markdown]);

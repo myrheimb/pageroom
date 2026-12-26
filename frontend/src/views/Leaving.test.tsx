@@ -12,7 +12,7 @@ const drag = vi.hoisted(() => ({ end: (() => {}) as (event: unknown) => unknown 
 
 vi.mock("../api", () => ({
   api: Object.fromEntries(
-    ["getPage", "savePage", "getSite", "getTree", "getChanges", "sync", "deletePage", "movePage", "reorderPages", "renameSlug", "addTranslation", "history", "stopPreview", "confirmClose"].map((name) => [name, vi.fn()]),
+    ["getPage", "savePage", "getSite", "getTree", "getChanges", "sync", "deletePage", "movePage", "reorderPages", "renameSlug", "addTranslation", "history", "stopPreview", "confirmClose", "importMediaData"].map((name) => [name, vi.fn()]),
   ),
   on: () => () => {},
   resolveImageRef: (src: string) => src,
@@ -556,6 +556,25 @@ describe("keeping text through a move", () => {
     expect(locked()).toBe(true);
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
     expect(locked()).toBe(false);
+  });
+
+  it("says so instead of adding pictures pasted just before the move", async () => {
+    let finish = () => {};
+    let release = () => {};
+    vi.mocked(api.importMediaData).mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ ref: "one.jpg" } as never); }));
+    vi.mocked(api.movePage).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve("content/posts/about.md"); }));
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: ["one.jpg", "two.jpg"].map((name) => new File([name], name, { type: "image/jpeg" })), getData: () => "" } });
+    await act(async () => { editor().view.dom.dispatchEvent(paste); });
+    await act(() => vi.waitFor(() => expect(api.importMediaData).toHaveBeenCalled()));
+    await dragTo(about, "into:content/posts");
+    expect(locked()).toBe(true);
+    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(900); });
+    expect(useStore.getState().toasts).toMatchObject(["one.jpg", "two.jpg"].map((name) => ({ kind: "error", title: t.pageEditor.couldntAdd(name) })));
+    expect(api.importMediaData).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".prose-editor img")).toBeNull();
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(900); });
+    expect(api.savePage).not.toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining("one.jpg") }));
   });
 
   it("follows a page that moved although putting it in order failed", async () => {

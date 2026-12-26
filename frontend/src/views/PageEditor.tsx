@@ -39,6 +39,7 @@ export function PageEditor({ ref, path, onPathChange, onRename, onDeleted }: { r
   const [version, setVersion] = useState(0); // bump to remount the editor with fresh content
 
   const editorRef = useRef<BlockEditorHandle>(null);
+  const root = useRef<HTMLDivElement>(null);
   const pending = useRef<{ set: Record<string, any>; del: Set<string>; body: boolean }>({ set: {}, del: new Set(), body: false });
   const base = useRef("");
   const timer = useRef<number | undefined>(undefined);
@@ -184,14 +185,19 @@ export function PageEditor({ ref, path, onPathChange, onRename, onDeleted }: { r
 
   useEffect(() => on("files:dropped", async (paths: string[]) => {
     const imgs = paths.filter((p) => /\.(jpe?g|png|gif|webp|svg)$/i.test(p));
-    if (!imgs.length) return;
+    // An open image picker takes the drop.
+    if (picker || !imgs.length) return;
+    // The page takes no changes while it is being moved, and none after it has been left. A page with a format problem has no editor.
+    const closed = () => !editorRef.current || !!root.current?.closest("[inert]");
+    const notAdded = (name: string) => useStore.getState().toast({ kind: "error", title: t.pageEditor.couldntAdd(name) });
+    if (closed()) return imgs.forEach((file) => notAdded(file.split(/[/\\]/).pop()!));
     try {
       const out = await api.importMedia(imgs, path);
-      out.imported?.forEach((r) => editorRef.current?.insertImage(r.page === path || !r.page ? r.ref : refFor(r)));
+      out.imported?.forEach((r) => (closed() ? notAdded(r.name) : editorRef.current?.insertImage(r.page === path || !r.page ? r.ref : refFor(r))));
       out.failed?.forEach((f) => error(translate({ code: f.code ?? "invalid", message: f.message }), t.pageEditor.couldntAdd(f.name)));
-      if (out.imported?.some((r) => r.stripped)) useStore.getState().toast({ kind: "info", title: t.pageEditor.imageAdded, body: t.pageEditor.privacyStripped });
+      if (!closed() && out.imported?.some((r) => r.stripped)) useStore.getState().toast({ kind: "info", title: t.pageEditor.imageAdded, body: t.pageEditor.privacyStripped });
     } catch (e) { error(e); }
-  }), [path, refFor]);
+  }), [path, refFor, picker]);
 
   const pasteImage = async (file: File) => {
     const buf = await file.arrayBuffer();
@@ -218,7 +224,7 @@ export function PageEditor({ ref, path, onPathChange, onRename, onDeleted }: { r
   if (!page) return <div className="empty"><Spinner /></div>;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div ref={root} style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <div className="editor-toolbar">
         <SaveIndicator state={state} savedAt={savedAt} onRetry={() => save()} />
         {languages.length > 1 && current && (
